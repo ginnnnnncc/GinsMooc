@@ -16,18 +16,18 @@
 
 # 功能介绍
 
-在测试的准备页面，将会自动检查是否准备就绪，若为否将自动更新课程
+在测试准备页面，同意本页第三方请求后会检查课程是否就绪，必要时更新课程。
 
 ![](/public/extension-updating.png)
 
-进入测验后，将显示“获取答案”按钮，点击即可
+进入测验后，同意本页第三方请求后可点击“获取答案”。
 
 ![](/public/extension-single-choice.png)
 ![](/public/extension-multiple-choice.png)
 ![](/public/extension-completion.png)
 ![](/public/extension-homework.png)
 
-作业的互评阶段支持自动评分、自动点评
+作业互评支持一键评分、一键点评和合并填写。批量互评需要确认，最多提交 5 份。
 
 ![](/public/extension-auto-evaluate-1.png)
 ![](/public/extension-auto-evaluate-2.png)
@@ -46,6 +46,19 @@
 点击“加载解压缩的扩展”，选择刚刚解压到的文件夹，即可开始使用
 
 ![](/public/extension-load-decompression.png)
+
+## Firefox 构建与临时加载
+
+使用 Node.js 22.18 或更高版本，在 `extension` 目录执行：
+
+```sh
+npm ci
+npm run pack:firefox
+```
+
+在 Firefox 140 或更高版本打开 `about:debugging#/runtime/this-firefox`，选择“临时加载附加组件”，然后选择 `extension/artifacts/` 下的 XPI。临时扩展会在 Firefox 重启时卸载，永久安装需要 Mozilla 签名。
+
+使用 `npm run build:chromium` 可生成 `extension/dist/chromium/`。构建细节、数据传输说明和测试方式见 [扩展开发文档](extension/README.md)。
 
 ## Star History
 

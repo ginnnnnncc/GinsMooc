@@ -1,263 +1,340 @@
-import { CustomRefList } from "./plugins/react"
 import { useApiAccess } from "./plugins/apiAccess"
-import { sleep, getUrlParam } from "./plugins/tool"
-import { getQuizQuestionKeys, setQuizAnswer, setHomeworkAnswer, autoEvaluate, batchEvaluate } from "./plugins/mooc"
+import { getUrlParam } from "./plugins/tool"
+import {
+    getQuizQuestionKeys,
+    setQuizAnswer,
+    setHomeworkAnswer,
+    peerReviewFields,
+    scorePeerReview,
+    commentPeerReview,
+    autoEvaluate,
+    hasPeerReviewSubmission,
+    batchEvaluate
+} from "./plugins/mooc"
 import { newExamHandle } from "./newExam"
+import { allowThirdParty, hasThirdPartyConsent, revokeThirdParty } from "./brokerClient"
+import { brokerRequest } from "./brokerClient"
+import { VERSION, supportedPage } from "./brokerProtocol"
 
-const apiAccess = useApiAccess()
-const refList = new CustomRefList()
-const testType = refList.add(<"quiz" | "homework" | undefined>undefined)
-const newCourseState = refList.add(-1)
-let testId: string | null = null
-const [analysis, prepare, examlist] = [refList.add(false), refList.add(false), refList.add(false)]
+function initialize() {
+    if (!supportedPage(location.href) || document.getElementById("GinsMooc")) return
+    const api = useApiAccess()
+    const wrapper = document.createElement("section")
+    wrapper.id = "GinsMooc"
+    const privacy = document.createElement("p")
+    privacy.textContent =
+        "第三方服务 ginnnnnn.top：同意后会获取公告、检查/更新课程；点击查询会发送测验/课程标识、选项标识和填空题文本（新考试先同站读取试卷）。服务器可看到 IP 等网络元数据。Cookie/CSRF 仅用于同站 RPC，不发送到第三方。不保证服务端留存策略。仅本页同意，导航后需重新同意。"
+    wrapper.append(privacy)
+    const controls = document.createElement("div")
+    controls.className = "gin-function"
+    wrapper.append(controls)
+    const button = (id: string, label: string, click: () => void) => {
+        const node = document.createElement("button")
+        node.id = id
+        node.type = "button"
+        node.className = "u-btn u-btn-default"
+        node.textContent = label
+        node.onclick = click
+        controls.append(node)
+        return node
+    }
+    const notice = document.createElement("div")
+    notice.id = "GinsMooc-notice"
+    wrapper.append(notice)
+    const status = document.createElement("div")
+    status.id = "GinsMooc-status"
+    status.className = "gin-state-tips"
+    status.setAttribute("role", "status")
+    status.setAttribute("aria-live", "polite")
+    wrapper.append(status)
+    let active: AbortController | undefined
+    let lastHref = location.href,
+        stateKey = "",
+        prepared = false,
+        examlist = false
+    let kind: "quiz" | "homework" | "newExam" | undefined
+    let scheduled: ReturnType<typeof setTimeout> | undefined
 
-if (location.href.indexOf("newExam") !== -1) {
-    newExamHandle()
-}
-
-const getAnswer = async () => {
-    if (stateTips.innerText === "正在获取答案，请稍后...") {
-        return
+    const cancel = () => {
+        active?.abort()
+        active = undefined
+        status.textContent = "操作已取消（已提交的互评无法撤回）"
+        updateUi()
     }
-    stateTips.innerText = "正在获取答案，请稍后..."
-    if (testType.get() === "quiz") {
-        const answers = await apiAccess("selectQustion", { tid: testId as string }, getQuizQuestionKeys())
-        setQuizAnswer(answers.data.choiceAns as number[], answers.data.completionAns as Object)
-    } else if (testType.get() === "homework") {
-        const answers = await apiAccess("selectQustion", { tid: testId as string }, {})
-        setHomeworkAnswer(answers.data.homeworkAns as Object)
-    }
-    stateTips.innerText = ""
-}
-
-const styleNode = document.createElement("style")
-styleNode.innerText = `
-    input.gin-answer:not(:checked) + label, #GinsMooc, .gin-answer-item {
-        background-color: #d9ecff;
-    }
-    .learnPageContentLeft {
-        background: rgb(240, 242, 245);
-    }
-    #GinsMooc {
-        margin-bottom: 12px !important;
-    }
-    .gin-function {
-        display: flex;
-        align-items: center;
-    }
-    .gin-function .u-btn {
-        margin-right: 16px;
-    }
-    .gin-state-tips {
-        font-size: 14px;
-    }
-    #GinsMooc .f-dn {
-        display: none;
-    }
-    #GinsMooc.gin-newui {
-        background-color: #ffffff;
-        border-radius: 12px;
-        padding: 16px 20px;
-        margin-bottom: 20px;
-        color: #39433e;
-        font-size: 14px;
-        line-height: 1.6;
-    }
-    #GinsMooc.gin-newui .u-btn {
-        margin-right: 16px;
-        padding: 6px 16px;
-        border: 1px solid #d9e5e0;
-        border-radius: 8px;
-        background-color: #f2f7f5;
-        color: #39433e;
-        font-size: 14px;
-        line-height: 20px;
-        cursor: pointer;
-    }
-    #GinsMooc.gin-newui .u-btn:hover {
-        background-color: #e5f0eb;
-    }
-`
-document.head.append(styleNode)
-
-const wrapperNode = document.createElement("div")
-wrapperNode.id = "GinsMooc"
-
-// 旧版页面与新版(/mooc/learn)页面的内容容器不同，且均为异步渲染，未就绪时由下方的定时器重试注入
-const injectWrapper = () => {
-    const legacyContainer = document.querySelector(".learnPageContentLeft")
-    if (legacyContainer) {
-        wrapperNode.classList.add("m-learnbox")
-        legacyContainer.prepend(wrapperNode)
-        return
-    }
-    const newContainer =
-        document.querySelector(".learn-assessment-shell") || document.querySelector("main#learn-main-content")
-    if (newContainer) {
-        wrapperNode.classList.add("gin-newui")
-        newContainer.prepend(wrapperNode)
-    }
-}
-injectWrapper()
-
-if (location.href.indexOf("/spoc") !== -1) {
-    const spocTipsNode = document.createElement("div")
-    spocTipsNode.innerHTML = "当前课程为 SPOC 课程，可能无法获取答案。SPOC 课程可能会有关联的对外课程，你可以尝试搜索并加入，题目大概率是一样的"
-    wrapperNode.prepend(spocTipsNode)
-}
-
-const setNotice = async () => {
-    const notice = (await apiAccess("getNotice", { version: "v2.2.1" }, undefined)).data
-    console.log(notice)
-    if (
-        !localStorage
-            .getItem("Gins-ignore-notice")
-            ?.split(",")
-            .find((item) => Number.parseInt(item) === notice.id)
-    ) {
-        const noticeNode = document.createElement("div")
-        noticeNode.innerHTML = notice.content
-        const closeBtn = document.createElement("a")
-        closeBtn.innerText = "不再提醒"
-        closeBtn.onclick = () => {
-            const origin = localStorage.getItem("Gins-ignore-notice")
-            localStorage.setItem("Gins-ignore-notice", origin ? `${origin},${notice.id}` : `${notice.id}`)
-            noticeNode.remove()
-            closeBtn.remove()
-        }
-        closeBtn.style.marginLeft = "16px"
-        noticeNode.append(closeBtn)
-        wrapperNode.prepend(noticeNode)
-    }
-}
-setNotice()
-
-const functionNode = document.createElement("div")
-functionNode.classList.add("gin-function")
-wrapperNode.append(functionNode)
-
-const getAnswerBtn = document.createElement("button")
-getAnswerBtn.classList.add("u-btn", "u-btn-default", "f-dn")
-getAnswerBtn.onclick = getAnswer
-getAnswerBtn.innerText = "获取答案"
-functionNode.append(getAnswerBtn)
-
-const evaluateBtn = document.createElement("button")
-evaluateBtn.classList.add("u-btn", "u-btn-default", "f-dn")
-evaluateBtn.onclick = () => {
-    autoEvaluate()
-    window.scroll({ top: document.documentElement.scrollHeight, behavior: "smooth" })
-}
-evaluateBtn.innerText = "一键互评"
-functionNode.append(evaluateBtn)
-
-const batchEvaluateBtn = document.createElement("button")
-batchEvaluateBtn.classList.add("u-btn", "u-btn-default", "f-dn")
-batchEvaluateBtn.onclick = () => {
-    batchEvaluate(5, (finish: number, total: number) => {
-        if (finish >= total) {
-            stateTips.innerText = `已完成 ${total} 次互评`
-        } else {
-            stateTips.innerText = `自动互评中（${finish} / ${total}）`
-        }
-    })
-}
-batchEvaluateBtn.innerText = "自动互评"
-functionNode.append(batchEvaluateBtn)
-
-
-const stateTips = document.createElement("div")
-stateTips.classList.add("gin-state-tips")
-functionNode.append(stateTips)
-
-const updateTestRoute = () => {
-    testId = getUrlParam("id")
-    if (location.hash.indexOf("quiz") !== -1 || location.hash.indexOf("examObject") !== -1) {
-        testType.set("quiz")
-    } else if (location.hash.indexOf("hw") !== -1 || location.hash.indexOf("examSubjective") !== -1) {
-        testType.set("homework")
-    } else {
-        testType.set(undefined)
-    }
-}
-// 新版课程页的测验/作业链接会在新标签页直接打开，此时不会触发 hashchange，需要在启动时识别一次
-updateTestRoute()
-window.addEventListener("hashchange", updateTestRoute)
-
-window.setInterval(() => {
-    if (!wrapperNode.isConnected) {
-        injectWrapper()
-    }
-    examlist.set(location.hash.indexOf("examlist") !== -1)
-    const prepareNode = document.querySelector(".j-prepare.prepare")
-    prepare.set(
-        (prepareNode && !prepareNode.classList.contains("f-dn")) ||
-            document.querySelector(".j-homework-paper") !== null ||
-            examlist.get()
-    )
-    analysis.set(document.querySelector(".u-questionItem.u-analysisQuestion.analysisMode") !== null)
-}, 100);
-
-const onTestChange = async () => {
-    console.log("onTestChange", testType.get(), prepare.get(), examlist.get(), testId)
-    if ((testType.get() === "quiz" && !prepare.get()) || testType.get() === "homework") {
-        getAnswerBtn.classList.remove("f-dn")
-    } else {
-        getAnswerBtn.classList.add("f-dn")
-    }
-
-    newCourseState.set(-2)
-    if (prepare.get() && testId) {
-        const res = await apiAccess("checkTestExist", { tid: testId, type: "isExisting" }, undefined)
-        if (res.data.existing) {
-            newCourseState.set(-1)
-            return
-        } else {
-            const eventSource = new EventSource(`https://ginnnnnn.top/api/mooc/course/refresh/${getUrlParam("tid")}`)
-            eventSource.onmessage = (event) => {
-                console.log(event.data)
-                const state = JSON.parse(event.data)
-                if (state && state.total > 0) {
-                    newCourseState.set(Math.round((state.finished / state.total) * 100))
-                }
-                if (newCourseState.value === 100 || state.status === 400) {
-                    eventSource.close()
-                    if (state.msg) {
-                        newCourseState.set(-1)
-                    }
-                }
+    const run = async (job: (signal: AbortSignal) => Promise<void>) => {
+        active?.abort()
+        const controller = new AbortController()
+        active = controller
+        updateUi()
+        try {
+            await job(controller.signal)
+        } catch (error) {
+            if (active === controller) status.textContent = error instanceof Error ? error.message : "操作失败，请重试"
+        } finally {
+            if (active === controller) {
+                active = undefined
+                updateUi()
             }
         }
-    } else if (!examlist.get()) {
-        newCourseState.set(-1)
-        return
     }
-}
+    const checkCourse = async (signal: AbortSignal) => {
+        const testId = getUrlParam("id"),
+            courseId = getUrlParam("tid")
+        if ((!prepared && !examlist) || !testId) {
+            status.textContent = "可点击获取答案"
+            return
+        }
+        status.textContent = "正在检查课程..."
+        const res = await api("checkTestExist", { tid: testId, type: "isExisting" }, undefined, signal)
+        if (signal.aborted) return
+        if (res.data.existing) {
+            status.textContent = "已准备就绪"
+            return
+        }
+        if (!courseId) throw new Error("缺少课程标识，无法更新")
+        await brokerRequest({ operation: "refreshCourse", params: { tid: courseId } }, signal, (progress) => {
+            if (!signal.aborted)
+                status.textContent = `正在更新课程...${
+                    progress.total ? Math.round((progress.finished / progress.total) * 100) : 0
+                }%`
+        })
+        if (!signal.aborted) status.textContent = "课程更新完成"
+    }
+    const consentButton = button("GinsMooc-consent", "同意本页第三方请求", () => {
+        allowThirdParty()
+        stateKey = currentStateKey()
+        void run(async (signal) => {
+            status.textContent = "正在获取公告..."
+            try {
+                const response = await api("getNotice", { version: `v${VERSION}` }, undefined, signal)
+                if (!signal.aborted) {
+                    let ignored = false
+                    try {
+                        ignored = (localStorage.getItem("Gins-ignore-notice") || "")
+                            .split(",")
+                            .includes(String(response.data.id))
+                    } catch {
+                        /* Storage can be disabled; the notice still displays. */
+                    }
+                    if (!ignored) {
+                        notice.textContent = response.data.content
+                        const close = document.createElement("button")
+                        close.type = "button"
+                        close.textContent = "不再提醒此公告"
+                        close.onclick = () => {
+                            try {
+                                const previous = (localStorage.getItem("Gins-ignore-notice") || "")
+                                    .split(",")
+                                    .slice(-99)
+                                localStorage.setItem(
+                                    "Gins-ignore-notice",
+                                    [...previous, String(response.data.id)].join(",")
+                                )
+                            } catch {
+                                /* Dismissal still works for this document. */
+                            }
+                            notice.replaceChildren()
+                        }
+                        notice.append(close)
+                    }
+                }
+            } catch (error) {
+                if (signal.aborted) return
+                notice.textContent = `公告获取失败：${error instanceof Error ? error.message : "请重试"}`
+            }
+            if (!signal.aborted) await checkCourse(signal)
+        })
+    })
+    const revokeButton = button("GinsMooc-revoke", "撤销本页同意", () => {
+        cancel()
+        revokeThirdParty()
+        notice.replaceChildren()
+        status.textContent = "已撤销本页同意"
+        updateUi()
+    })
+    const answerButton = button("GinsMooc-answer", "获取答案", () => {
+        void run(async (signal) => {
+            status.textContent = "正在获取答案，请稍后..."
+            if (kind === "newExam") await newExamHandle(signal)
+            else {
+                const testId = getUrlParam("id")
+                if (!testId) throw new Error("缺少测验标识")
+                const response = await api(
+                    "selectQustion",
+                    { tid: testId },
+                    kind === "quiz" ? getQuizQuestionKeys() : {},
+                    signal
+                )
+                if (signal.aborted) return
+                if (kind === "quiz") setQuizAnswer(response.data.choiceAns, response.data.completionAns)
+                else if (kind === "homework") setHomeworkAnswer(response.data.homeworkAns)
+            }
+            if (!signal.aborted) status.textContent = "答案获取完成；请自行核对"
+        })
+    })
+    const checkButton = button("GinsMooc-check", "检查/更新课程", () => {
+        void run(checkCourse)
+    })
+    const scoreButton = button("GinsMooc-score", "一键评分", () => {
+        void run(async () => {
+            scorePeerReview()
+            status.textContent = "已填写评分，请自行核对再提交"
+        })
+    })
+    const commentButton = button("GinsMooc-comment", "一键点评", () => {
+        void run(async () => {
+            commentPeerReview()
+            status.textContent = "已填写点评，请自行核对再提交"
+        })
+    })
+    const evaluateButton = button("GinsMooc-evaluate", "一键互评（仅填写）", () => {
+        void run(async () => {
+            const fields = peerReviewFields()
+            autoEvaluate(fields)
+            fields.anchor?.scrollIntoView?.({ block: "start", behavior: "smooth" })
+            status.textContent = "已填写评分及点评，请自行核对再提交"
+        })
+    })
+    const batchButton = button("GinsMooc-batch", "自动互评（最多5次）", () => {
+        if (
+            !window.confirm(
+                "此功能将填写评分及点评并真实提交最多5次互评。请确认符合课程规则；已提交内容无法撤回。继续？"
+            )
+        )
+            return
+        void run(async (signal) => {
+            status.textContent = "自动互评中..."
+            let completed = 0
+            try {
+                const finished = await batchEvaluate(
+                    5,
+                    (count, total) => {
+                        completed = count
+                        status.textContent = `自动互评（${count} / ${total}）`
+                    },
+                    signal
+                )
+                if (!signal.aborted) status.textContent = `已提交 ${finished} 次互评`
+            } catch (error) {
+                if (!completed) throw error
+                const reason = error instanceof Error ? error.message : "操作失败"
+                throw new Error(`已确认提交 ${completed} 次，批量互评已停止：${reason}`)
+            }
+        })
+    })
+    const cancelButton = button("GinsMooc-cancel", "取消当前操作", cancel)
 
-const onModeChange = () => {
-    console.log("onModeChange", analysis.get())
-    if (analysis.get()) {
-        evaluateBtn.classList.remove("f-dn")
-        batchEvaluateBtn.classList.remove("f-dn")
-    } else {
-        evaluateBtn.classList.add("f-dn")
-        batchEvaluateBtn.classList.add("f-dn")
+    function updateUi(review = peerReviewFields()) {
+        const consent = hasThirdPartyConsent()
+        consentButton.hidden = consent
+        revokeButton.hidden = !consent
+        answerButton.hidden = !kind || (kind === "quiz" && prepared)
+        answerButton.disabled = !consent || !!active
+        checkButton.hidden = !prepared && !examlist
+        checkButton.disabled = !consent || !!active
+        scoreButton.hidden = !review.scores.length
+        commentButton.hidden = !review.comments.length
+        evaluateButton.hidden = !review.scores.length || !review.comments.length
+        batchButton.hidden = !review.anchor || !hasPeerReviewSubmission()
+        scoreButton.disabled = commentButton.disabled = evaluateButton.disabled = batchButton.disabled = !!active
+        cancelButton.hidden = !active
     }
+    function currentStateKey() {
+        return `${location.href}|${prepared}|${examlist}`
+    }
+    function sync() {
+        scheduled = undefined
+        if (lastHref !== location.href) {
+            active?.abort()
+            active = undefined
+            revokeThirdParty()
+            notice.replaceChildren()
+            status.textContent = "导航已取消请求；请重新同意本页第三方请求"
+            lastHref = location.href
+            stateKey = ""
+        }
+        if (!supportedPage(location.href)) {
+            wrapper.remove()
+            updateUi()
+            return
+        }
+        kind = location.href.includes("newExam")
+            ? "newExam"
+            : /quiz|examObject/.test(location.hash)
+            ? "quiz"
+            : /hw|examSubjective/.test(location.hash)
+            ? "homework"
+            : undefined
+        const prepare = document.querySelector(".j-prepare.prepare")
+        examlist = location.hash.includes("examlist")
+        prepared =
+            (!!prepare && !prepare.classList.contains("f-dn")) ||
+            !!document.querySelector(".j-homework-paper") ||
+            examlist
+        const legacy = document.querySelector(".learnPageContentLeft")
+        const review = peerReviewFields()
+        const container =
+            legacy ||
+            document.querySelector(".learn-assessment-shell") ||
+            document.querySelector("main#learn-main-content") ||
+            (kind === "newExam" ? document.querySelector("#app form")?.parentElement : null) ||
+            review.anchor?.closest("form") ||
+            review.anchor?.parentElement
+        if (container && wrapper.parentElement !== container) {
+            wrapper.className = legacy ? "m-learnbox" : "gin-newui"
+            container.prepend(wrapper)
+        }
+        updateUi(review)
+        const nextKey = currentStateKey()
+        if (nextKey !== stateKey) {
+            stateKey = nextKey
+            if (hasThirdPartyConsent() && (prepared || examlist) && !active) void run(checkCourse)
+        }
+    }
+    const schedule = () => {
+        if (scheduled === undefined) scheduled = setTimeout(sync, 100)
+    }
+    const observer = new MutationObserver((records) => {
+        if (records.some((record) => !wrapper.contains(record.target))) schedule()
+    })
+    const observe = () =>
+        observer.observe(document.body, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ["class", "style", "hidden", "disabled", "readonly", "aria-hidden", "aria-disabled"]
+        })
+    observe()
+    const routeChanged = () => {
+        clearTimeout(scheduled)
+        sync()
+    }
+    const startRouteWatch = () =>
+        setInterval(() => {
+            if (location.href !== lastHref) routeChanged()
+            else if (!wrapper.isConnected) schedule()
+        }, 1000)
+    let routeTimer = startRouteWatch()
+    window.addEventListener("hashchange", routeChanged)
+    window.addEventListener("popstate", routeChanged)
+    window.addEventListener("pagehide", () => {
+        active?.abort()
+        active = undefined
+        revokeThirdParty()
+        observer.disconnect()
+        clearTimeout(scheduled)
+        scheduled = undefined
+        clearInterval(routeTimer)
+    })
+    window.addEventListener("pageshow", (event) => {
+        if (event.persisted) {
+            revokeThirdParty()
+            observe()
+            routeTimer = startRouteWatch()
+            sync()
+        }
+    })
+    // Initialize only after UI handlers exist: direct-open quiz routes must expose the button.
+    sync()
 }
-
-analysis.addEventListenr("change", onModeChange)
-prepare.addEventListenr("change", onTestChange)
-testType.addEventListenr("change", onTestChange)
-newCourseState.addEventListenr("set", () => {
-    switch (newCourseState.get()) {
-        case -2:
-            stateTips.innerText = "正在检查课程..."
-            break
-        case -1:
-            stateTips.innerText = prepare.get() ? "已准备就绪" : ""
-            break
-        default:
-            stateTips.innerText = `正在更新课程...${newCourseState.get()}%`
-            break
-    }
-})
+initialize()

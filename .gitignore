@@ -27,3 +27,7 @@ coverage
 *.sln
 *.sw?
 **/*.pem
+
+# Reproducible extension build/test products
+/extension/artifacts/
+/extension/.test-build/

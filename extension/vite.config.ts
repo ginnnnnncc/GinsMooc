@@ -1,17 +1,17 @@
-import { fileURLToPath, URL } from 'node:url'
+import { defineConfig } from "vite"
 
-import { defineConfig } from 'vite'
-
-// https://vitejs.dev/config/
+// A classic isolated-world entry, not an HTML/modulepreload application.
 export default defineConfig({
-    plugins: [],
-    resolve: {
-        alias: {
-            '@': fileURLToPath(new URL('./src', import.meta.url))
-        }
-    },
     build: {
-        "outDir": "./release/content-scripts",
-        "assetsDir": "./"
+        outDir: "dist/firefox",
+        emptyOutDir: true,
+        lib: {
+            entry: "src/main.ts",
+            name: "GinsMoocContent",
+            formats: ["iife"],
+            fileName: () => "content-scripts/main.js"
+        },
+        rollupOptions: { output: { inlineDynamicImports: true } },
+        target: "es2020"
     }
 })

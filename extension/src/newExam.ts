@@ -1,41 +1,20 @@
 import { useApiAccess } from "./plugins/apiAccess"
-import { sleep, getUrlParam } from "./plugins/tool"
+import { csrfFromCookie, getUrlParam } from "./plugins/tool"
+import { hasThirdPartyConsent } from "./brokerClient"
 
-export const newExamHandle = async () => {
+export async function newExamHandle(signal?: AbortSignal): Promise<void> {
+    if (!hasThirdPartyConsent()) throw new Error("请先同意本页第三方数据传输")
     const apiAccess = useApiAccess()
-    let form = document.getElementById("app")?.getElementsByTagName("form").item(0)
-
-    while (!form) {
-        await sleep(1000)
-        form = document.getElementById("app")?.getElementsByTagName("form").item(0)
-    }
-
-    const getAnswer = async () => {
-        const info = await apiAccess(
-            "getNewExamInfo",
-            { csrfKey: document.cookie.match(/NTESSTUDYSI=([a-z0-9]+);/)![1] },
-            { answerformId: getUrlParam("aid")!, examId: getUrlParam("eid")! }
-        )
-        let oidList: Array<number> = []
-        for (let question of info.result.questions) {
-            for (let option of question.optionDtos) {
-                oidList.push(option.id)
-            }
-        }
-        const answers = await apiAccess("selectQustion", { tid: info.result.tid }, { oidList: oidList })
-        const optionElements = document.querySelectorAll(
-            ".ant-checkbox-group>div, .ant-radio-group>div"
-        ) as NodeListOf<HTMLDivElement>
-        // console.log(optionElements)
-        for (let id of answers.data.choiceAns!) {
-            optionElements[oidList.indexOf(id)].classList.add("gin-answer-item")
-        }
-    }
-
-    const getAnswerBtn = document.createElement("button")
-    getAnswerBtn.className = "ant-btn ant-btn-primary"
-    getAnswerBtn.setAttribute("style", "margin-bottom: 16px")
-    getAnswerBtn.onclick = getAnswer
-    getAnswerBtn.innerText = "获取答案"
-    form?.before(getAnswerBtn)
+    const info = await apiAccess(
+        "getNewExamInfo",
+        { csrfKey: csrfFromCookie(document.cookie) },
+        { answerformId: getUrlParam("aid") || "", examId: getUrlParam("eid") || "" },
+        signal
+    )
+    const oidList = info.result.questions.flatMap((question) => question.optionDtos.map((option) => option.id))
+    const answers = await apiAccess("selectQustion", { tid: info.result.tid }, { oidList }, signal)
+    if (signal?.aborted) throw new Error("操作已取消")
+    const options = document.querySelectorAll<HTMLDivElement>(".ant-checkbox-group>div, .ant-radio-group>div")
+    options.forEach((option) => option.classList.remove("gin-answer-item"))
+    for (const id of answers.data.choiceAns || []) options[oidList.indexOf(id)]?.classList.add("gin-answer-item")
 }

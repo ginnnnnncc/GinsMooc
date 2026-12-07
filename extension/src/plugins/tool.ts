@@ -1,37 +1,48 @@
-const sleep = async (ms: number) => {
-    return new Promise((resolve) => {
-        setTimeout(() => {
-            resolve('')
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+        if (signal?.aborted) {
+            reject(new Error("操作已取消"))
+            return
+        }
+        const abort = () => {
+            clearTimeout(timer)
+            reject(new Error("操作已取消"))
+        }
+        const timer = setTimeout(() => {
+            signal?.removeEventListener("abort", abort)
+            resolve()
         }, ms)
+        signal?.addEventListener("abort", abort, { once: true })
     })
 }
 
-const waitFor = async (checker: any) => {
-    return new Promise((resolve) => {
-        const checkDisplay = setInterval(() => {
-            console.log('check wait for')
-            if (checker()) {
-                clearInterval(checkDisplay);
-                resolve('');
-            }
-        }, 50);
-    });
-}
-
-const getUrlParam = (key: string) => {
-    const reg = new RegExp('(^|&)' + key + '=([^&]*)(&|$)')
-    const result = window.location.search.substring(1).match(reg)
-        || window.location.hash.substring((window.location.hash.search(/\?/)) + 1).match(reg)
-    return result ? decodeURIComponent(result[2]) : null
-}
-
-const randomString = (length: number) => {
-    const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890'
-    let result = ''
-    for (let i = 0; i < length; i++) {
-        result += chars[Math.floor(Math.random() * chars.length)]
+export async function waitFor(checker: () => boolean, signal?: AbortSignal, timeoutMs = 15_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs
+    while (!checker()) {
+        if (Date.now() >= deadline) throw new Error("等待页面超时，请重试")
+        await sleep(100, signal)
     }
-    return result
+    if (signal?.aborted) throw new Error("操作已取消")
 }
 
-export { sleep, getUrlParam, randomString, waitFor }
+export function getUrlParam(key: string): string | null {
+    return (
+        new URLSearchParams(location.search).get(key) || new URLSearchParams(location.hash.split("?")[1] || "").get(key)
+    )
+}
+
+export function csrfFromCookie(cookie: string): string {
+    const token = cookie
+        .split(";")
+        .map((part) => part.trim())
+        .find((part) => part.startsWith("NTESSTUDYSI="))
+        ?.slice("NTESSTUDYSI=".length)
+    if (!token || !/^[a-zA-Z0-9_-]{1,512}$/.test(token))
+        throw new Error("缺少同站 CSRF 信息，请确认已登录；不会发送凭据到第三方")
+    return token
+}
+
+export function randomString(length: number): string {
+    const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"
+    return Array.from({ length }, () => chars[Math.floor(Math.random() * chars.length)]).join("")
+}

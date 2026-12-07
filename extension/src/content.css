@@ -1,0 +1,8 @@
+#GinsMooc { background: #d9ecff; padding: 16px 20px; margin-bottom: 12px; color: #39433e; font-size: 14px; line-height: 1.6; }
+#GinsMooc.gin-newui { background: #fff; border-radius: 12px; margin-bottom: 20px; }
+#GinsMooc .gin-function { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#GinsMooc .u-btn { padding: 6px 16px; border: 1px solid #d9e5e0; border-radius: 8px; background: #f2f7f5; color: #39433e; cursor: pointer; }
+#GinsMooc .u-btn:disabled { opacity: .6; cursor: default; }
+#GinsMooc [hidden] { display: none !important; }
+#GinsMooc-notice { white-space: pre-wrap; overflow-wrap: anywhere; }
+input.gin-answer:not(:checked) + label, .gin-answer-item { background-color: #d9ecff; white-space: pre-wrap; overflow-wrap: anywhere; }

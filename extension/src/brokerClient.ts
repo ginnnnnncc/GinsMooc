@@ -2,6 +2,17 @@ import { extensionRuntime } from "./runtime"
 import { PORT_NAME, STREAM_TIMEOUT_MS, REQUEST_TIMEOUT_MS } from "./brokerProtocol"
 import type { BrokerRequest, BrokerMessage, Progress } from "./brokerProtocol"
 
+export type BrokerTransport = (
+    request: BrokerRequest,
+    signal?: AbortSignal,
+    onProgress?: (progress: Progress) => void
+) => Promise<unknown>
+
+let customTransport: BrokerTransport | undefined
+export function setBrokerTransport(transport?: BrokerTransport): void {
+    customTransport = transport
+}
+
 let consentHref: string | undefined
 export function allowThirdParty(): void {
     consentHref = location.href
@@ -21,6 +32,7 @@ export function brokerRequest(
 ): Promise<unknown> {
     if (!hasThirdPartyConsent()) return Promise.reject(new Error("请先同意本页第三方数据传输"))
     if (signal?.aborted) return Promise.reject(new Error("请求已取消"))
+    if (customTransport) return customTransport(request, signal, onProgress)
     return new Promise((resolve, reject) => {
         const requestHref = location.href
         const runtime = extensionRuntime()

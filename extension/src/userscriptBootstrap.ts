@@ -1,5 +1,5 @@
 import contentCss from "./content.css?raw"
-import { hasThirdPartyConsent, setBrokerTransport } from "./brokerClient"
+import { setBrokerTransport } from "./brokerClient"
 import { createUserscriptTransport } from "./userscriptTransport"
 
 function injectStyles(css: string): void {
@@ -25,4 +25,4 @@ function injectStyles(css: string): void {
 }
 
 injectStyles(contentCss)
-setBrokerTransport(createUserscriptTransport({ checkConsent: hasThirdPartyConsent }))
+setBrokerTransport(createUserscriptTransport())

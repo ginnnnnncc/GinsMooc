@@ -12,19 +12,23 @@ import {
     batchEvaluate
 } from "./plugins/mooc"
 import { newExamHandle } from "./newExam"
-import { allowThirdParty, hasThirdPartyConsent, revokeThirdParty } from "./brokerClient"
 import { brokerRequest } from "./brokerClient"
 import { VERSION, supportedPage } from "./brokerProtocol"
+
+const SPOC_WARNING =
+    "当前课程为 SPOC 课程，可能无法获取答案。SPOC 课程可能会有关联的对外课程，你可以尝试搜索并加入，题目大概率是一样的"
 
 function initialize() {
     if (!supportedPage(location.href) || document.getElementById("GinsMooc")) return
     const api = useApiAccess()
-    const wrapper = document.createElement("section")
+    const wrapper = document.createElement("div")
     wrapper.id = "GinsMooc"
-    const privacy = document.createElement("p")
-    privacy.textContent =
-        "第三方服务 ginnnnnn.top：同意后会获取公告、检查/更新课程；点击查询会发送测验/课程标识、选项标识和填空题文本（新考试先同站读取试卷）。服务器可看到 IP 等网络元数据。Cookie/CSRF 仅用于同站 RPC，不发送到第三方。不保证服务端留存策略。仅本页同意，导航后需重新同意。"
-    wrapper.append(privacy)
+    const spocTips = document.createElement("div")
+    spocTips.id = "GinsMooc-spoc"
+    wrapper.append(spocTips)
+    const notice = document.createElement("div")
+    notice.id = "GinsMooc-notice"
+    wrapper.append(notice)
     const controls = document.createElement("div")
     controls.className = "gin-function"
     wrapper.append(controls)
@@ -38,16 +42,21 @@ function initialize() {
         controls.append(node)
         return node
     }
-    const notice = document.createElement("div")
-    notice.id = "GinsMooc-notice"
-    wrapper.append(notice)
-    const status = document.createElement("div")
-    status.id = "GinsMooc-status"
-    status.className = "gin-state-tips"
-    status.setAttribute("role", "status")
-    status.setAttribute("aria-live", "polite")
-    wrapper.append(status)
     let active: AbortController | undefined
+    let activeKind: "autoCheck" | "manual" | undefined
+    let activeCheckKey: string | undefined
+    let noticeAbort: AbortController | undefined
+    let noticeStarted = false
+    let displayedNoticeId: string | undefined
+    const dismissedNotices = new Set<string>()
+    const isNoticeDismissed = (id: string): boolean => {
+        if (dismissedNotices.has(id)) return true
+        try {
+            return (localStorage.getItem("Gins-ignore-notice") || "").split(",").includes(id)
+        } catch {
+            return false
+        }
+    }
     let lastHref = location.href,
         stateKey = "",
         prepared = false,
@@ -55,16 +64,47 @@ function initialize() {
     let kind: "quiz" | "homework" | "newExam" | undefined
     let scheduled: ReturnType<typeof setTimeout> | undefined
 
+    const readPrepState = () => {
+        const prepare = document.querySelector(".j-prepare.prepare")
+        const isExamlist = location.hash.includes("examlist")
+        const isPrepared =
+            (!!prepare && !prepare.classList.contains("f-dn")) ||
+            !!document.querySelector(".j-homework-paper") ||
+            isExamlist
+        return { prepared: isPrepared, examlist: isExamlist }
+    }
+    const stateKeyFor = (href: string, isPrepared: boolean, isExamlist: boolean) =>
+        `${href}|${isPrepared}|${isExamlist}`
+    const syncCoveredState = (coveredKey: string | undefined) => {
+        if (!coveredKey) return
+        const live = readPrepState()
+        if (stateKeyFor(location.href, live.prepared, live.examlist) === coveredKey) {
+            prepared = live.prepared
+            examlist = live.examlist
+            stateKey = coveredKey
+        }
+    }
+
     const cancel = () => {
+        const coveredKey = activeCheckKey
         active?.abort()
         active = undefined
-        status.textContent = "操作已取消（已提交的互评无法撤回）"
+        activeKind = undefined
+        activeCheckKey = undefined
+        syncCoveredState(coveredKey)
+        status.textContent = "操作已取消"
         updateUi()
     }
-    const run = async (job: (signal: AbortSignal) => Promise<void>) => {
+    const run = async (
+        job: (signal: AbortSignal) => Promise<void>,
+        mode: "autoCheck" | "manual" = "manual",
+        checkKey?: string
+    ) => {
         active?.abort()
         const controller = new AbortController()
         active = controller
+        activeKind = mode
+        activeCheckKey = checkKey
         updateUi()
         try {
             await job(controller.signal)
@@ -72,16 +112,75 @@ function initialize() {
             if (active === controller) status.textContent = error instanceof Error ? error.message : "操作失败，请重试"
         } finally {
             if (active === controller) {
+                const coveredKey = activeCheckKey
                 active = undefined
+                activeKind = undefined
+                activeCheckKey = undefined
+                syncCoveredState(coveredKey)
                 updateUi()
+                if (wrapper.isConnected) {
+                    const live = readPrepState()
+                    if (
+                        (live.prepared || live.examlist) &&
+                        stateKeyFor(location.href, live.prepared, live.examlist) !== stateKey
+                    ) {
+                        sync(true)
+                    }
+                }
             }
         }
+    }
+    const loadNotice = () => {
+        if (noticeStarted) return
+        noticeStarted = true
+        noticeAbort?.abort()
+        const requestHref = location.href
+        const controller = new AbortController()
+        noticeAbort = controller
+        void api("getNotice", { version: `v${VERSION}` }, undefined, controller.signal)
+            .then((response) => {
+                if (controller.signal.aborted || !supportedPage(location.href)) return
+                const id = String(response.data.id)
+                if (isNoticeDismissed(id) || !response.data.content) {
+                    notice.replaceChildren()
+                    displayedNoticeId = undefined
+                    return
+                }
+                notice.replaceChildren()
+                displayedNoticeId = id
+                notice.append(document.createTextNode(response.data.content))
+                const close = document.createElement("button")
+                close.type = "button"
+                close.className = "gin-notice-close"
+                close.textContent = "不再提醒"
+                close.onclick = () => {
+                    dismissedNotices.add(id)
+                    try {
+                        const previous = (localStorage.getItem("Gins-ignore-notice") || "").split(",").slice(-99)
+                        localStorage.setItem("Gins-ignore-notice", [...previous, id].join(","))
+                    } catch {
+                        /* Dismissal still works for this document. */
+                    }
+                    notice.replaceChildren()
+                    displayedNoticeId = undefined
+                }
+                notice.append(close)
+            })
+            .catch(() => {
+                /* Notice is optional; reset only if the URL actually changed from requestHref. */
+                if (noticeAbort === controller && location.href !== requestHref) {
+                    noticeStarted = false
+                }
+            })
+            .finally(() => {
+                if (noticeAbort === controller) noticeAbort = undefined
+            })
     }
     const checkCourse = async (signal: AbortSignal) => {
         const testId = getUrlParam("id"),
             courseId = getUrlParam("tid")
         if ((!prepared && !examlist) || !testId) {
-            status.textContent = "可点击获取答案"
+            status.textContent = ""
             return
         }
         status.textContent = "正在检查课程..."
@@ -100,59 +199,21 @@ function initialize() {
         })
         if (!signal.aborted) status.textContent = "课程更新完成"
     }
-    const consentButton = button("GinsMooc-consent", "同意本页第三方请求", () => {
-        allowThirdParty()
-        stateKey = currentStateKey()
-        void run(async (signal) => {
-            status.textContent = "正在获取公告..."
-            try {
-                const response = await api("getNotice", { version: `v${VERSION}` }, undefined, signal)
-                if (!signal.aborted) {
-                    let ignored = false
-                    try {
-                        ignored = (localStorage.getItem("Gins-ignore-notice") || "")
-                            .split(",")
-                            .includes(String(response.data.id))
-                    } catch {
-                        /* Storage can be disabled; the notice still displays. */
-                    }
-                    if (!ignored) {
-                        notice.textContent = response.data.content
-                        const close = document.createElement("button")
-                        close.type = "button"
-                        close.textContent = "不再提醒此公告"
-                        close.onclick = () => {
-                            try {
-                                const previous = (localStorage.getItem("Gins-ignore-notice") || "")
-                                    .split(",")
-                                    .slice(-99)
-                                localStorage.setItem(
-                                    "Gins-ignore-notice",
-                                    [...previous, String(response.data.id)].join(",")
-                                )
-                            } catch {
-                                /* Dismissal still works for this document. */
-                            }
-                            notice.replaceChildren()
-                        }
-                        notice.append(close)
-                    }
-                }
-            } catch (error) {
-                if (signal.aborted) return
-                notice.textContent = `公告获取失败：${error instanceof Error ? error.message : "请重试"}`
-            }
-            if (!signal.aborted) await checkCourse(signal)
-        })
-    })
-    const revokeButton = button("GinsMooc-revoke", "撤销本页同意", () => {
-        cancel()
-        revokeThirdParty()
-        notice.replaceChildren()
-        status.textContent = "已撤销本页同意"
-        updateUi()
-    })
+    const syncBeforeAction = () => {
+        sync(false)
+    }
+    const ensureActionAllowed = (btn: HTMLButtonElement): boolean => {
+        syncBeforeAction()
+        if (!supportedPage(location.href)) return false
+        if (btn.hidden) {
+            sync(true)
+            return false
+        }
+        return true
+    }
     const answerButton = button("GinsMooc-answer", "获取答案", () => {
+        if (!ensureActionAllowed(answerButton)) return
+        stateKey = currentStateKey()
         void run(async (signal) => {
             status.textContent = "正在获取答案，请稍后..."
             if (kind === "newExam") await newExamHandle(signal)
@@ -169,33 +230,40 @@ function initialize() {
                 if (kind === "quiz") setQuizAnswer(response.data.choiceAns, response.data.completionAns)
                 else if (kind === "homework") setHomeworkAnswer(response.data.homeworkAns)
             }
-            if (!signal.aborted) status.textContent = "答案获取完成；请自行核对"
-        })
+            if (!signal.aborted) status.textContent = "答案获取完成"
+        }, "manual")
     })
     const checkButton = button("GinsMooc-check", "检查/更新课程", () => {
-        void run(checkCourse)
+        if (!ensureActionAllowed(checkButton)) return
+        const key = currentStateKey()
+        stateKey = key
+        void run(checkCourse, "manual", key)
     })
     const scoreButton = button("GinsMooc-score", "一键评分", () => {
+        if (!ensureActionAllowed(scoreButton)) return
         void run(async () => {
             scorePeerReview()
-            status.textContent = "已填写评分，请自行核对再提交"
-        })
+            status.textContent = "已填写评分"
+        }, "manual")
     })
     const commentButton = button("GinsMooc-comment", "一键点评", () => {
+        if (!ensureActionAllowed(commentButton)) return
         void run(async () => {
             commentPeerReview()
-            status.textContent = "已填写点评，请自行核对再提交"
-        })
+            status.textContent = "已填写点评"
+        }, "manual")
     })
-    const evaluateButton = button("GinsMooc-evaluate", "一键互评（仅填写）", () => {
+    const evaluateButton = button("GinsMooc-evaluate", "一键互评", () => {
+        if (!ensureActionAllowed(evaluateButton)) return
         void run(async () => {
             const fields = peerReviewFields()
             autoEvaluate(fields)
             fields.anchor?.scrollIntoView?.({ block: "start", behavior: "smooth" })
-            status.textContent = "已填写评分及点评，请自行核对再提交"
-        })
+            status.textContent = "已填写评分及点评"
+        }, "manual")
     })
-    const batchButton = button("GinsMooc-batch", "自动互评（最多5次）", () => {
+    const batchButton = button("GinsMooc-batch", "自动互评", () => {
+        if (!ensureActionAllowed(batchButton)) return
         if (
             !window.confirm(
                 "此功能将填写评分及点评并真实提交最多5次互评。请确认符合课程规则；已提交内容无法撤回。继续？"
@@ -214,50 +282,68 @@ function initialize() {
                     },
                     signal
                 )
-                if (!signal.aborted) status.textContent = `已提交 ${finished} 次互评`
+                if (!signal.aborted) status.textContent = `已完成 ${finished} 次互评`
             } catch (error) {
                 if (!completed) throw error
                 const reason = error instanceof Error ? error.message : "操作失败"
                 throw new Error(`已确认提交 ${completed} 次，批量互评已停止：${reason}`)
             }
-        })
+        }, "manual")
     })
-    const cancelButton = button("GinsMooc-cancel", "取消当前操作", cancel)
+    const cancelButton = button("GinsMooc-cancel", "取消", cancel)
+    const status = document.createElement("div")
+    status.id = "GinsMooc-status"
+    status.className = "gin-state-tips"
+    status.setAttribute("role", "status")
+    status.setAttribute("aria-live", "polite")
+    controls.append(status)
 
     function updateUi(review = peerReviewFields()) {
-        const consent = hasThirdPartyConsent()
-        consentButton.hidden = consent
-        revokeButton.hidden = !consent
+        const busyManual = !!active && activeKind !== "autoCheck"
         answerButton.hidden = !kind || (kind === "quiz" && prepared)
-        answerButton.disabled = !consent || !!active
+        answerButton.disabled = busyManual
         checkButton.hidden = !prepared && !examlist
-        checkButton.disabled = !consent || !!active
+        checkButton.disabled = !!active
         scoreButton.hidden = !review.scores.length
         commentButton.hidden = !review.comments.length
         evaluateButton.hidden = !review.scores.length || !review.comments.length
         batchButton.hidden = !review.anchor || !hasPeerReviewSubmission()
-        scoreButton.disabled = commentButton.disabled = evaluateButton.disabled = batchButton.disabled = !!active
+        scoreButton.disabled = commentButton.disabled = evaluateButton.disabled = batchButton.disabled = busyManual
         cancelButton.hidden = !active
     }
     function currentStateKey() {
-        return `${location.href}|${prepared}|${examlist}`
+        return stateKeyFor(location.href, prepared, examlist)
     }
-    function sync() {
+    function sync(autoStart = true) {
+        clearTimeout(scheduled)
         scheduled = undefined
         if (lastHref !== location.href) {
+            const hadActive = !!active
             active?.abort()
             active = undefined
-            revokeThirdParty()
-            notice.replaceChildren()
-            status.textContent = "导航已取消请求；请重新同意本页第三方请求"
+            activeKind = undefined
+            activeCheckKey = undefined
+            if (noticeAbort) {
+                noticeAbort.abort()
+                noticeAbort = undefined
+                noticeStarted = false
+            }
+            status.textContent = hadActive ? "导航已取消请求" : ""
             lastHref = location.href
             stateKey = ""
         }
         if (!supportedPage(location.href)) {
+            noticeAbort?.abort()
+            noticeAbort = undefined
+            noticeStarted = false
+            notice.replaceChildren()
+            displayedNoticeId = undefined
+            spocTips.textContent = ""
             wrapper.remove()
             updateUi()
             return
         }
+        spocTips.textContent = location.href.includes("/spoc") ? SPOC_WARNING : ""
         kind = location.href.includes("newExam")
             ? "newExam"
             : /quiz|examObject/.test(location.hash)
@@ -265,12 +351,9 @@ function initialize() {
             : /hw|examSubjective/.test(location.hash)
             ? "homework"
             : undefined
-        const prepare = document.querySelector(".j-prepare.prepare")
-        examlist = location.hash.includes("examlist")
-        prepared =
-            (!!prepare && !prepare.classList.contains("f-dn")) ||
-            !!document.querySelector(".j-homework-paper") ||
-            examlist
+        const nextPrep = readPrepState()
+        examlist = nextPrep.examlist
+        prepared = nextPrep.prepared
         const legacy = document.querySelector(".learnPageContentLeft")
         const review = peerReviewFields()
         const container =
@@ -285,10 +368,21 @@ function initialize() {
             container.prepend(wrapper)
         }
         updateUi(review)
-        const nextKey = currentStateKey()
-        if (nextKey !== stateKey) {
-            stateKey = nextKey
-            if (hasThirdPartyConsent() && (prepared || examlist) && !active) void run(checkCourse)
+        if (wrapper.isConnected) {
+            loadNotice()
+            const nextKey = currentStateKey()
+            if (nextKey !== stateKey) {
+                if (active && activeCheckKey === nextKey) {
+                    stateKey = nextKey
+                } else if (autoStart) {
+                    if (!prepared && !examlist) {
+                        stateKey = nextKey
+                    } else if (!active) {
+                        stateKey = nextKey
+                        void run(checkCourse, "autoCheck", nextKey)
+                    }
+                }
+            }
         }
     }
     const schedule = () => {
@@ -306,7 +400,6 @@ function initialize() {
         })
     observe()
     const routeChanged = () => {
-        clearTimeout(scheduled)
         sync()
     }
     const startRouteWatch = () =>
@@ -318,18 +411,30 @@ function initialize() {
     window.addEventListener("hashchange", routeChanged)
     window.addEventListener("popstate", routeChanged)
     window.addEventListener("pagehide", () => {
+        const hadActive = !!active
         active?.abort()
         active = undefined
-        revokeThirdParty()
+        activeKind = undefined
+        activeCheckKey = undefined
+        noticeAbort?.abort()
+        noticeAbort = undefined
+        if (hadActive) status.textContent = ""
+        stateKey = ""
         observer.disconnect()
         clearTimeout(scheduled)
         scheduled = undefined
         clearInterval(routeTimer)
+        updateUi()
     })
     window.addEventListener("pageshow", (event) => {
         if (event.persisted) {
-            revokeThirdParty()
+            if (displayedNoticeId && isNoticeDismissed(displayedNoticeId)) {
+                notice.replaceChildren()
+                displayedNoticeId = undefined
+            }
+            noticeStarted = false
             observe()
+            clearInterval(routeTimer)
             routeTimer = startRouteWatch()
             sync()
         }

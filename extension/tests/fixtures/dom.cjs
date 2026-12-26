@@ -41,10 +41,17 @@ function createBaseHarness(html, href, fetcher) {
         }
     }
     const dispatch = (name, event = {}) => (eventListeners.get(name) || []).forEach((fn) => fn(event))
+    const storage = new Map()
+    const localStorage = {
+        getItem: (key) => (storage.has(String(key)) ? storage.get(String(key)) : null),
+        setItem: (key, value) => storage.set(String(key), String(value)),
+        removeItem: (key) => storage.delete(String(key))
+    }
     const sharedContext = {
         document,
         window,
         location,
+        localStorage,
         MutationObserver: dom.MutationObserver,
         Event: dom.Event,
         URL,
@@ -80,7 +87,7 @@ function createBaseHarness(html, href, fetcher) {
     return { document, location, navigate, requests, window, dispatch, sharedContext, intervals, timeouts }
 }
 
-exports.fixture = function fixture(html, href, fetcher) {
+exports.fixture = function fixture(html, href, fetcher, options = {}) {
     const base = createBaseHarness(html, href, fetcher)
     const { document, location, navigate, requests, window, dispatch, sharedContext, intervals, timeouts } = base
     const connectBroker = createBroker("synthetic-addon", async (url, init) => {
@@ -122,7 +129,7 @@ exports.fixture = function fixture(html, href, fetcher) {
     const context = { ...sharedContext, chrome: { runtime } }
     const source = readFileSync("dist/firefox/content-scripts/main.js", "utf8")
     const execute = () => runInNewContext(source, context, { filename: "content-scripts/main.js" })
-    execute()
+    if (!options.deferExecute) execute()
     return {
         document,
         context,
@@ -151,7 +158,7 @@ exports.fixture = function fixture(html, href, fetcher) {
     }
 }
 
-exports.userscriptFixture = function userscriptFixture(html, href, fetcher) {
+exports.userscriptFixture = function userscriptFixture(html, href, fetcher, options = {}) {
     const base = createBaseHarness(html, href, fetcher)
     const { document, navigate, requests, window, dispatch, sharedContext, intervals, timeouts } = base
     const styles = []
@@ -315,7 +322,7 @@ exports.userscriptFixture = function userscriptFixture(html, href, fetcher) {
     }
     const source = readFileSync("dist/userscript/ginsmooc.user.js", "utf8")
     const execute = () => runInNewContext(source, context, { filename: "ginsmooc.user.js" })
-    execute()
+    if (!options.deferExecute) execute()
     return {
         document,
         context,

@@ -1,9 +1,7 @@
 import { useApiAccess } from "./plugins/apiAccess"
 import { csrfFromCookie, getUrlParam } from "./plugins/tool"
-import { hasThirdPartyConsent } from "./brokerClient"
 
 export async function newExamHandle(signal?: AbortSignal): Promise<void> {
-    if (!hasThirdPartyConsent()) throw new Error("请先同意本页第三方数据传输")
     const apiAccess = useApiAccess()
     const info = await apiAccess(
         "getNewExamInfo",

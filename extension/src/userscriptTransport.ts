@@ -49,7 +49,6 @@ export interface GmFetcherOptions {
 export interface UserscriptTransportOptions {
     /** Custom fetch implementation; wrappers delegating to createGmFetcher must forward the original init.signal identity. */
     fetcher?: typeof fetch
-    checkConsent?: () => boolean
 }
 
 interface SignalControl {
@@ -938,17 +937,13 @@ export function createGmFetcher(gmXhr: GmXmlHttpRequestFn = defaultGmXhr(), opti
 }
 
 export function createUserscriptTransport(
-    fetcherOrOptions?: typeof fetch | UserscriptTransportOptions,
-    maybeOptions?: Omit<UserscriptTransportOptions, "fetcher">
+    fetcherOrOptions?: typeof fetch | UserscriptTransportOptions
 ): BrokerTransport {
     const fetcher = typeof fetcherOrOptions === "function" ? fetcherOrOptions : fetcherOrOptions?.fetcher
-    const checkConsent =
-        typeof fetcherOrOptions === "function" ? maybeOptions?.checkConsent : fetcherOrOptions?.checkConsent
     let activeCount = 0
     let defaultFetcher: typeof fetch | undefined
     return (request: BrokerRequest, signal?: AbortSignal, onProgress?: (progress: Progress) => void) => {
         if (!supportedPage(location.href)) return Promise.reject(new Error("不支持的页面"))
-        if (checkConsent && !checkConsent()) return Promise.reject(new Error("请先同意本页第三方数据传输"))
         if (signal?.aborted) return Promise.reject(new Error("请求已取消"))
         if (activeCount >= 2) return Promise.reject(new Error("并发请求过多，请稍后重试"))
 
@@ -966,7 +961,6 @@ export function createUserscriptTransport(
         const checkBeforeSend = (): string | undefined => {
             if (signal?.aborted || controller.signal.aborted) return "请求已取消"
             if (location.href !== requestHref) return "导航已取消请求"
-            if (checkConsent && !checkConsent()) return "请先同意本页第三方数据传输"
             return undefined
         }
 
@@ -1008,10 +1002,6 @@ export function createUserscriptTransport(
                 if (settled) return
                 if (location.href !== requestHref) {
                     finish(new Error("导航已取消请求"))
-                    return
-                }
-                if (checkConsent && !checkConsent()) {
-                    finish(new Error("请先同意本页第三方数据传输"))
                     return
                 }
                 if (message.type === "error") finish(new Error(message.error))

@@ -13,24 +13,11 @@ export function setBrokerTransport(transport?: BrokerTransport): void {
     customTransport = transport
 }
 
-let consentHref: string | undefined
-export function allowThirdParty(): void {
-    consentHref = location.href
-}
-export function revokeThirdParty(): void {
-    consentHref = undefined
-}
-export function hasThirdPartyConsent(): boolean {
-    if (consentHref !== location.href) consentHref = undefined
-    return consentHref !== undefined
-}
-
 export function brokerRequest(
     request: BrokerRequest,
     signal?: AbortSignal,
     onProgress?: (progress: Progress) => void
 ): Promise<unknown> {
-    if (!hasThirdPartyConsent()) return Promise.reject(new Error("请先同意本页第三方数据传输"))
     if (signal?.aborted) return Promise.reject(new Error("请求已取消"))
     if (customTransport) return customTransport(request, signal, onProgress)
     return new Promise((resolve, reject) => {

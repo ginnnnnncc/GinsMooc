@@ -16,11 +16,11 @@
 
 # 功能介绍
 
-在测试准备页面，同意本页第三方请求后会检查课程是否就绪，必要时更新课程。
+在测试准备页面会自动检查课程是否就绪，必要时更新课程。
 
 ![](/public/extension-updating.png)
 
-进入测验后，同意本页第三方请求后可点击“获取答案”。
+进入测验后可点击“获取答案”。
 
 ![](/public/extension-single-choice.png)
 ![](/public/extension-multiple-choice.png)

@@ -922,9 +922,7 @@ test("userscript/runtime: GM.* fallback without GM_addStyle injects style tag an
         const styleEl = document.getElementById("GinsMooc-style")
         assert.notEqual(styleEl, null)
         assert.match(styleEl.textContent, /#GinsMooc/)
-        assert.equal(gmRequests.length, 0)
 
-        document.getElementById("GinsMooc-consent").onclick()
         await waitUntil(() => document.getElementById("GinsMooc-status").textContent.includes("更新流提前断开"))
         assert.equal(document.getElementById("GinsMooc-notice").textContent.includes("<b>notice</b>"), true)
         assert.equal(document.querySelector("#GinsMooc b"), null)
@@ -939,7 +937,7 @@ test("userscript/runtime: GM.* fallback without GM_addStyle injects style tag an
     }
 })
 
-test("userscript/runtime: delayed unsupported-stream retry respects stay/cancel/revoke/hashchange/pushState and consent guard", async (t) => {
+test("userscript/runtime: delayed unsupported-stream retry respects stay/cancel/hashchange/pushState", async (t) => {
     const href = "https://www.icourse163.org/learn/fixture#/quiz?id=123&tid=987"
     const unsupported = "Unsupported responseType: stream"
     const done = {
@@ -949,7 +947,7 @@ test("userscript/runtime: delayed unsupported-stream retry respects stay/cancel/
         responseText: 'data: {"total":1,"finished":1}\n\n'
     }
 
-    for (const action of ["stay", "cancel", "revoke", "hashchange", "pushState"]) {
+    for (const action of ["stay", "cancel", "hashchange", "pushState"]) {
         const f = userscriptFixture(
             '<div class="learnPageContentLeft"><div class="j-prepare prepare"></div></div>',
             href,
@@ -957,19 +955,24 @@ test("userscript/runtime: delayed unsupported-stream retry respects stay/cancel/
                 Response.json({
                     status: 200,
                     data: url.includes("/notice/") ? { id: 1, content: "ok" } : { existing: false }
-                })
+                }),
+            { deferExecute: true }
         )
         t.after(() => f.close())
         const original = f.context.GM_xmlhttpRequest
         const attempts = []
         f.context.GM_xmlhttpRequest = (d) => {
             if (!d.url.includes("/refresh/")) return original(d)
-            attempts.push([f.context.location.href.split("tid=")[1], new URL(d.url).pathname, d.responseType || "text"])
+            const tid = f.context.location.href.split("tid=")[1]
+            const path = new URL(d.url).pathname
+            attempts.push([tid, path, d.responseType || "text"])
             queueMicrotask(() => {
-                if (!d.responseType) return d.onload({ ...done, finalUrl: d.url })
+                if (!d.responseType || path !== "/api/mooc/course/refresh/987") {
+                    return d.onload({ ...done, finalUrl: d.url })
+                }
                 if (action === "pushState") f.pushState(href.replace("987", "456"))
                 if (action === "hashchange") f.navigate(href.replace("987", "456"))
-                if (action === "revoke" || action === "cancel") f.click("GinsMooc-" + action)
+                if (action === "cancel") f.click("GinsMooc-cancel")
                 d.onerror({ status: 0, error: unsupported })
                 d.onloadend({ status: 0, readyState: 4 })
             })
@@ -979,36 +982,23 @@ test("userscript/runtime: delayed unsupported-stream retry respects stay/cancel/
                 }
             }
         }
-        f.click("GinsMooc-consent")
+        f.execute()
         await flush()
-        const expected = [["987", "/api/mooc/course/refresh/987", "stream"]]
-        if (action === "stay") expected.push(["987", "/api/mooc/course/refresh/987", "text"])
-        assert.deepEqual(attempts, expected, `unexpected attempts for action=${action}`)
+        const oldCourseAttempts = attempts.filter(([, p]) => p === "/api/mooc/course/refresh/987")
+        const expectedOld = [["987", "/api/mooc/course/refresh/987", "stream"]]
+        if (action === "stay") expectedOld.push(["987", "/api/mooc/course/refresh/987", "text"])
+        assert.deepEqual(oldCourseAttempts, expectedOld, `unexpected old-course attempts for action=${action}`)
+        if (action === "hashchange" || action === "pushState") {
+            assert.deepEqual(
+                attempts.filter(([, p]) => p === "/api/mooc/course/refresh/456"),
+                [["456", "/api/mooc/course/refresh/456", "stream"]],
+                `navigating via ${action} should start fresh refresh for the new course without retrying old course`
+            )
+        } else {
+            assert.deepEqual(attempts, expectedOld, `unexpected attempts for action=${action}`)
+        }
         if (action === "stay") assert.match(f.document.getElementById("GinsMooc-status").textContent, /更新完成/)
     }
-
-    // Direct transport checkConsent blocks retry when consent is revoked mid-flight without aborting signal
-    const prevLocation = globalThis.location
-    globalThis.location = new URL(href)
-    t.after(() => {
-        if (prevLocation === undefined) delete globalThis.location
-        else globalThis.location = prevLocation
-    })
-    let consented = true
-    let gmCalls = 0
-    const send = createUserscriptTransport(
-        createGmFetcher((d) => {
-            gmCalls++
-            queueMicrotask(() => {
-                consented = false
-                d.onerror({ status: 0, error: unsupported })
-            })
-            return { abort() {} }
-        }),
-        { checkConsent: () => consented }
-    )
-    await assert.rejects(send({ operation: "refreshCourse", params: { tid: 987 } }), /同意/)
-    assert.equal(gmCalls, 1)
 })
 
 test("userscript/gmFetch: strict SSE fallback gating rejects non-responseType errors, response evidence, DONE headers, sync throw after headers, and double-trigger", async (t) => {
@@ -1700,7 +1690,7 @@ test("userscript/gmFetch: rejects mismatched finalUrl on error object across one
     }
 })
 
-test("userscript/gmFetch: re-checks signal abort and consent guard after custom beforeSend hook (reentrancy)", async (t) => {
+test("userscript/gmFetch: re-checks signal abort and navigation guard after custom beforeSend hook (reentrancy)", async (t) => {
     const prevLocation = globalThis.location
     globalThis.location = new URL("https://www.icourse163.org/learn/fixture#/quiz?id=123&tid=987")
     t.after(() => {
@@ -1729,10 +1719,9 @@ test("userscript/gmFetch: re-checks signal abort and consent guard after custom 
     )
     assert.equal(abortCalls, 0)
 
-    // 2. beforeSend revokes consent on retry (returns undefined) -> blocks second GM call
-    let consented = true
+    // 2. beforeSend changes location.href on retry (returns undefined) -> blocks second GM call
     let retryCalls = 0
-    const consentTransport = createUserscriptTransport(
+    const navTransport = createUserscriptTransport(
         createGmFetcher(
             (d) => {
                 retryCalls++
@@ -1741,14 +1730,15 @@ test("userscript/gmFetch: re-checks signal abort and consent guard after custom 
             },
             {
                 beforeSend() {
-                    if (retryCalls >= 1) consented = false
+                    if (retryCalls >= 1) {
+                        globalThis.location = new URL("https://www.icourse163.org/learn/fixture#/quiz?id=123&tid=456")
+                    }
                     return undefined
                 }
             }
-        ),
-        { checkConsent: () => consented }
+        )
     )
-    await assert.rejects(consentTransport({ operation: "refreshCourse", params: { tid: 987 } }), /同意/)
+    await assert.rejects(navTransport({ operation: "refreshCourse", params: { tid: 987 } }), /导航/)
     assert.equal(retryCalls, 1)
 })
 
@@ -1896,9 +1886,14 @@ test("userscript/runtime: propagates redirect or size failures immediately after
     for (const fallback of [false, true]) {
         for (const [label, event, expected] of scenarios) {
             const modern = event === "reject"
-            const f = userscriptFixture(html, page, () => {
-                throw new Error("Unexpected page fetch")
-            })
+            const f = userscriptFixture(
+                html,
+                page,
+                () => {
+                    throw new Error("Unexpected page fetch")
+                },
+                { deferExecute: true }
+            )
             t.after(() => f.close())
             const modes = []
             let details
@@ -1948,7 +1943,7 @@ test("userscript/runtime: propagates redirect or size failures immediately after
             } else {
                 f.context.GM_xmlhttpRequest = invoke
             }
-            f.click("GinsMooc-consent")
+            f.execute()
             await flush()
             assert.ok(details, `expected details for fallback=${fallback} / ${label}`)
             details.onprogress({ ...head, readyState: 3, responseText: terminal })

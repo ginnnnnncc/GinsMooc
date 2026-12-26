@@ -1,11 +1,6 @@
 import { sleep, waitFor } from "./tool"
+import { appendSafeHtml } from "./safeHtml"
 import type { ApiResponseType } from "../type/api"
-
-function questionText(title: HTMLElement): string {
-    const copy = title.cloneNode(true) as HTMLElement
-    copy.querySelectorAll("[data-gin-result]").forEach((node) => node.remove())
-    return copy.innerText
-}
 
 export function getQuizQuestionKeys() {
     const oidList: number[] = [],
@@ -16,7 +11,7 @@ export function getQuizQuestionKeys() {
     }
     for (const question of document.querySelectorAll(".m-FillBlank.examMode.u-questionItem")) {
         const title = question.querySelector<HTMLElement>(".j-richTxt")
-        if (title) titleList.push(questionText(title))
+        if (title) titleList.push(title.innerText)
     }
     return { oidList, titleList }
 }
@@ -25,12 +20,12 @@ function clearResults() {
     document.querySelectorAll("[data-gin-result]").forEach((node) => node.remove())
     document.querySelectorAll("input.gin-answer").forEach((node) => node.classList.remove("gin-answer"))
 }
-function resultNode(text: string): HTMLDivElement {
+function resultNode(raw: string, field: "rich" | "stdAnswer" = "rich"): HTMLDivElement {
     const node = document.createElement("div")
     node.dataset.ginResult = "true"
     node.classList.add("gin-answer-item")
-    // API strings are untrusted; preserve them as text, never parse HTML or URLs.
-    node.textContent = text
+    appendSafeHtml(node, raw, field)
+    if (!node.firstElementChild) node.classList.add("gin-answer-plain")
     return node
 }
 export function setQuizAnswer(
@@ -41,12 +36,12 @@ export function setQuizAnswer(
     for (const id of choiceAns) document.querySelector(`input[id*="_${id}"]`)?.classList.add("gin-answer")
     for (const questionNode of document.querySelectorAll(".m-FillBlank.examMode.u-questionItem")) {
         const titleNode = questionNode.querySelector<HTMLElement>(".j-richTxt")
-        if (!titleNode || !Object.prototype.hasOwnProperty.call(completionAns, titleNode.innerText)) continue
-        const question = completionAns[titleNode.innerText]
-        titleNode.append(
-            resultNode(question.title),
-            resultNode((question.stdAnswer || "").split("##%_YZPRLFH_%##").join(" / "))
-        )
+        if (!titleNode) continue
+        const key = titleNode.innerText
+        if (!Object.prototype.hasOwnProperty.call(completionAns, key)) continue
+        const question = completionAns[key]
+        // Keep the live title (including rendered line breaks) unchanged for subsequent requests.
+        titleNode.after(resultNode(question.title), resultNode(question.stdAnswer || "", "stdAnswer"))
     }
 }
 export function setHomeworkAnswer(homeworkAns: ApiResponseType["selectQustion"]["data"]["homeworkAns"] = {}) {
@@ -188,7 +183,9 @@ export async function batchEvaluate(
                 current.scores.length !== fields.scores.length ||
                 current.comments.length !== fields.comments.length ||
                 fields.scores.some((radio, index) => radio !== current.scores[index] || !radio.checked) ||
-                fields.comments.some((field, index) => field !== current.comments[index] || field.value !== defaultComment)
+                fields.comments.some(
+                    (field, index) => field !== current.comments[index] || field.value !== defaultComment
+                )
             )
                 throw new Error("互评表单已变化，请重新核对")
             const actions = peerReviewActions()

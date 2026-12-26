@@ -1,10 +1,12 @@
 /* eslint-env node, es2021 */
 const test = require("node:test")
 const assert = require("node:assert/strict")
+const { readFileSync } = require("node:fs")
 const { fixture, userscriptFixture, waitUntil } = require("./fixtures/dom.cjs")
 const { Response, ReadableStream, TextEncoder, URL, URLSearchParams } = globalThis
 const href = "https://www.icourse163.org/learn/fixture#/quiz?id=123456&tid=987654"
-const malicious = '<img src="https://evil.invalid/pixel" onerror="evil()"><script>evil()</script>'
+const malicious =
+    'safe text <img src="https://evil.invalid/pixel" onerror="evil()"><script>evil()</script><a href="javascript:evil()">x</a>'
 const quizHtml = `<div class="learnPageContentLeft"><input id="op_x_42abcdefghijklm"><div class="m-FillBlank examMode u-questionItem"><div class="j-richTxt">synthetic question</div></div></div>`
 function service(url) {
     if (url.includes("/notice/")) return Response.json({ status: 200, data: { id: 1, content: malicious } })
@@ -32,13 +34,15 @@ function registerMainSuite(prefix, createFixture) {
         assert.equal(f.document.getElementById("GinsMooc-status").parentElement.className, "gin-function")
         f.execute()
         assert.equal(f.document.querySelectorAll("#GinsMooc").length, 1)
-        await waitUntil(() => f.document.getElementById("GinsMooc-notice").textContent.includes("<img"))
-        assert.equal(f.document.querySelector("#GinsMooc img, #GinsMooc script"), null)
+        await waitUntil(() => f.document.getElementById("GinsMooc-notice").textContent.includes("safe text"))
+        assert.equal(f.document.querySelector("#GinsMooc img, #GinsMooc script, #GinsMooc a"), null)
+        assert.equal(f.document.getElementById("GinsMooc-notice").textContent.includes("evil()"), false)
         f.click("GinsMooc-answer")
         await waitUntil(() => !answer.disabled)
         assert.match(f.document.getElementById("GinsMooc-status").textContent, /答案获取完成/)
         assert.equal(f.document.querySelector("input").classList.contains("gin-answer"), true)
-        assert.equal(f.document.querySelector(".j-richTxt img, .j-richTxt script"), null)
+        assert.equal(f.document.querySelector(".m-FillBlank img, .m-FillBlank script, .m-FillBlank a"), null)
+        assert.equal(f.document.querySelector(".m-FillBlank").textContent.includes("evil()"), false)
         assert.equal(f.document.querySelectorAll("[data-gin-result]").length, 2)
         f.click("GinsMooc-answer")
         await waitUntil(() => !answer.disabled)
@@ -439,7 +443,7 @@ function registerMainSuite(prefix, createFixture) {
             return service(url)
         })
         t.after(() => f.close())
-        await waitUntil(() => f.document.getElementById("GinsMooc-notice").textContent.includes("<img"))
+        await waitUntil(() => f.document.getElementById("GinsMooc-notice").textContent.includes("safe text"))
         const extra = f.document.createElement("div")
         f.document.body.append(extra)
         await new Promise((resolve) => setTimeout(resolve, 10))
@@ -548,7 +552,7 @@ function registerMainSuite(prefix, createFixture) {
             return service(url)
         })
         t.after(() => f1.close())
-        await waitUntil(() => f1.document.getElementById("GinsMooc-notice").textContent.includes("<img"))
+        await waitUntil(() => f1.document.getElementById("GinsMooc-notice").textContent.includes("safe text"))
         f1.pushState("https://www.icourse163.org/learn/fixture#/examlist?id=456&tid=654")
         f1.click("GinsMooc-answer")
         await waitUntil(() => f1.document.getElementById("GinsMooc-status").textContent === "已准备就绪")
@@ -562,7 +566,7 @@ function registerMainSuite(prefix, createFixture) {
             return service(url)
         })
         t.after(() => f2.close())
-        await waitUntil(() => f2.document.getElementById("GinsMooc-notice").textContent.includes("<img"))
+        await waitUntil(() => f2.document.getElementById("GinsMooc-notice").textContent.includes("safe text"))
         const prep = f2.document.createElement("div")
         prep.className = "j-prepare prepare"
         f2.document.querySelector(".learnPageContentLeft").append(prep)
@@ -603,7 +607,7 @@ function registerMainSuite(prefix, createFixture) {
             return service(url)
         })
         t.after(() => f.close())
-        await waitUntil(() => f.document.getElementById("GinsMooc-notice").textContent.includes("<img"))
+        await waitUntil(() => f.document.getElementById("GinsMooc-notice").textContent.includes("safe text"))
         f.click("GinsMooc-answer")
         await waitUntil(() => resolvePost)
         const prep = f.document.createElement("div")
@@ -740,6 +744,286 @@ function registerMainSuite(prefix, createFixture) {
         await waitUntil(() => !f.document.getElementById("GinsMooc-check").disabled)
         await new Promise((resolve) => setTimeout(resolve, 180))
         assert.equal(checkCalls, 3)
+    })
+
+    test(`${prefix}: homework renders MOOC CDN formula images safely while blocking notice images and untrusted payloads`, async (t) => {
+        const hwHref = "https://www.icourse163.org/spoc/learn/fixture#/hw?id=123&tid=987"
+        const hwHtml =
+            '<div class="learnPageContentLeft"><div class="j-homework-paper"><div class="f-richEditorText j-richTxt f-fl">Q1</div></div></div>'
+        const formulaUrl = "https://img-ph-mirror.nosdn.127.net/Cxptzw7EDhgtW7Behc5l5g==/6619315085909904726.png"
+        const f = createFixture(hwHtml, hwHref, (url) => {
+            if (url.includes("/notice/")) {
+                return Response.json({
+                    status: 200,
+                    data: {
+                        id: 11,
+                        content: `<p>公告 <a href="https://github.com/ginnnnnncc/GinsMooc">仓库</a><img src="${formulaUrl}"><script>evil()</script></p>`
+                    }
+                })
+            }
+            if (url.includes("isExisting")) return Response.json({ status: 200, data: { existing: true } })
+            return Response.json({
+                status: 200,
+                data: {
+                    homeworkAns: {
+                        0: {
+                            answer: `<p><img  src="${formulaUrl}" width="459" height="96"  /></p>`
+                        }
+                    }
+                }
+            })
+        })
+        t.after(() => f.close())
+        await waitUntil(() => f.document.getElementById("GinsMooc-notice").textContent.includes("公告"))
+        // Notice allows safe https link but never allows images or scripts
+        assert.equal(f.document.querySelector("#GinsMooc-notice img, #GinsMooc-notice script"), null)
+        const noticeLink = f.document.querySelector("#GinsMooc-notice a")
+        assert.equal(noticeLink.getAttribute("href"), "https://github.com/ginnnnnncc/GinsMooc")
+        assert.equal(noticeLink.getAttribute("rel"), "noopener noreferrer")
+        assert.equal(noticeLink.getAttribute("target"), "_blank")
+
+        await waitUntil(() => f.document.getElementById("GinsMooc-status").textContent === "已准备就绪")
+        f.click("GinsMooc-answer")
+        await waitUntil(() => f.document.getElementById("GinsMooc-status").textContent === "答案获取完成")
+        const result = f.document.querySelector("[data-gin-result]")
+        assert.equal(result.querySelector("script"), null)
+        const imgs = result.querySelectorAll("img")
+        assert.equal(imgs.length, 1)
+        assert.equal(imgs[0].getAttribute("src"), formulaUrl)
+        assert.equal(imgs[0].getAttribute("width"), "459")
+        assert.equal(imgs[0].getAttribute("height"), "96")
+        assert.equal(imgs[0].getAttribute("referrerpolicy"), "no-referrer")
+        const css = f.styles ? f.styles[0] : readFileSync("dist/firefox/content-scripts/main.css", "utf8")
+        assert.match(css, /\.gin-answer-item img\s*\{[^}]*max-width:\s*100%;[^}]*height:\s*auto;/)
+    })
+
+    test(`${prefix}: math inequalities stay intact and split answers enforce shared DOM budget on repeat clicks`, async (t) => {
+        const sep = "##%_YZPRLFH_%##"
+        const plain = [
+            "1<x<2, y>3",
+            "0<dt 且 t>1",
+            "0<base and height>0",
+            "0<input/output>1",
+            "0<a && b!=0 && c>1",
+            "SELECT * FROM t WHERE 0<a AND status='ok' AND c>1",
+            '0<a and b="x" and c>1',
+            "0<base and height='2' and width>0",
+            "0<dt OR unit='s' OR t>1"
+        ]
+        const samples = [
+            ...plain,
+            ["1<x<2", "x<sup data-flag>2</sup>", "H<sub>2</sub>O", "<p>1&lt;x&lt;2</p>"].join(sep),
+            Array(2).fill("<br>".repeat(1500)).join(sep),
+            Array(1101).fill("x").join(sep)
+        ]
+        let sampleIdx = 0
+        const f = createFixture(quizHtml, href, (url) => {
+            if (url.includes("/notice/")) {
+                return Response.json({ status: 200, data: { id: 12, content: "1<x".repeat(32000) } })
+            }
+            return Response.json({
+                status: 200,
+                data: {
+                    choiceAns: [42],
+                    completionAns: {
+                        "synthetic question": { title: "synthetic question", stdAnswer: samples[sampleIdx] }
+                    }
+                }
+            })
+        })
+        t.after(() => f.close())
+        const t0 = performance.now()
+        await waitUntil(() => f.document.querySelector(".gin-notice-close"))
+        assert.equal(performance.now() - t0 < 500, true)
+
+        const answerBtn = f.document.getElementById("GinsMooc-answer")
+        const expectedTexts = [...plain, "1<x<2 / x2 / H2O / 1<x<2"]
+        for (let i = 0; i < expectedTexts.length; i++) {
+            sampleIdx = i
+            f.click("GinsMooc-answer")
+            await waitUntil(() => !answerBtn.disabled)
+            assert.equal(f.document.querySelectorAll("[data-gin-result]")[1].textContent, expectedTexts[i])
+        }
+
+        // Over-budget HTML split answer
+        sampleIdx = expectedTexts.length
+        f.click("GinsMooc-answer")
+        await waitUntil(() => !answerBtn.disabled)
+        const overHtml = f.document.querySelectorAll("[data-gin-result]")[1]
+        assert.equal(overHtml.childNodes.length <= 2000, true)
+        assert.match(overHtml.textContent, /已截断/)
+
+        // Over-budget plain split answer + clean repeat retrieval key
+        sampleIdx++
+        f.click("GinsMooc-answer")
+        await waitUntil(() => !answerBtn.disabled)
+        const overPlain = f.document.querySelectorAll("[data-gin-result]")[1]
+        assert.equal(overPlain.childNodes.length <= 2000, true)
+        assert.match(overPlain.textContent, /已截断/)
+        const posts = f.requests.filter((r) => r.init.method === "POST")
+        assert.equal(posts.length, samples.length)
+        for (const post of posts) {
+            assert.equal(new URLSearchParams(post.init.body).get("titleList"), '["synthetic question"]')
+        }
+    })
+
+    test(`${prefix}: multiline fill-in-the-blank keeps identical live request key across repeated clicks`, async (t) => {
+        const multiHtml =
+            '<div class="learnPageContentLeft"><div class="m-FillBlank examMode u-questionItem"><div class="j-richTxt">A<br>B</div></div></div>'
+        const postedKeys = []
+        const f = createFixture(multiHtml, href, (url, init) => {
+            if (url.includes("/notice/"))
+                return Response.json({
+                    status: 200,
+                    data: { id: 13, content: "SELECT * FROM t WHERE 0<a AND status='ok' AND c>1" }
+                })
+            const key = JSON.parse(new URLSearchParams(init.body).get("titleList"))[0]
+            postedKeys.push(key)
+            return Response.json({
+                status: 200,
+                data: { completionAns: { [key]: { title: key, stdAnswer: "ans-ok" } } }
+            })
+        })
+        let proto = Object.getPrototypeOf(f.document.querySelector(".j-richTxt"))
+        while (!Object.getOwnPropertyDescriptor(proto, "innerText")) proto = Object.getPrototypeOf(proto)
+        const orig = Object.getOwnPropertyDescriptor(proto, "innerText")
+        Object.defineProperty(proto, "innerText", {
+            ...orig,
+            get() {
+                return this.isConnected ? orig.get.call(this) : this.textContent
+            }
+        })
+        t.after(() => {
+            Object.defineProperty(proto, "innerText", orig)
+            f.close()
+        })
+        await waitUntil(() => f.document.querySelector(".gin-notice-close"))
+        assert.equal(
+            f.document
+                .getElementById("GinsMooc-notice")
+                .textContent.startsWith("SELECT * FROM t WHERE 0<a AND status='ok' AND c>1"),
+            true
+        )
+
+        const answerBtn = f.document.getElementById("GinsMooc-answer")
+        for (let i = 0; i < 3; i++) {
+            f.click("GinsMooc-answer")
+            await waitUntil(() => !answerBtn.disabled)
+            const rows = f.document.querySelectorAll("[data-gin-result]")
+            assert.equal(rows.length, 2)
+            assert.equal(rows[1].textContent, "ans-ok")
+            assert.equal(f.document.querySelector(".j-richTxt").nextSibling, rows[0])
+            assert.equal(rows[0].nextSibling, rows[1])
+        }
+        assert.deepEqual(postedKeys, ["A\nB", "A\nB", "A\nB"])
+        assert.equal(f.document.querySelector(".j-richTxt").querySelectorAll("[data-gin-result]").length, 0)
+    })
+
+    test(`${prefix}: an image-only or blocked notice leaves no markup or dismissal button`, async (t) => {
+        const f = createFixture(
+            quizHtml,
+            href,
+            () =>
+                Response.json({
+                    status: 200,
+                    data: {
+                        id: 15,
+                        content: '<p>&nbsp;<img src="https://img.127.net/f.png"></p><iframe data-测试>fallback</iframe>'
+                    }
+                }),
+            { deferExecute: true }
+        )
+        t.after(() => f.close())
+        const parsed = t.mock.method(f.context.DOMParser.prototype, "parseFromString")
+        f.execute()
+        await waitUntil(() => parsed.mock.callCount() > 0)
+        assert.equal(f.document.getElementById("GinsMooc-notice").childNodes.length, 0)
+    })
+
+    test(`${prefix}: boolean attributes before other attributes still drop blocked subtrees and preserve allowed lists/images`, async (t) => {
+        const formulaUrl = "https://img-ph-mirror.nosdn.127.net/Cxptzw7EDhgtW7Behc5l5g==/6619315085909904726.png"
+        const samples = [
+            '<iframe sandbox title="demo"><a href="https://example.org/">fallback</a></iframe>',
+            '<iframe data-测试="yes" sandbox><a href="https://example.org/">fallback</a></iframe>',
+            '<iframe sandbox title=><a href="https://example.org/">fallback</a></iframe>',
+            '<iframe // title=demo><a href="https://example.org/">fallback</a></iframe>',
+            '<script async type="text/javascript">console.log(1)</script>',
+            "<script async defer>console.log(1)</script>",
+            '<ol reversed start="3"><li>first</li></ol>',
+            `<img ismap src="${formulaUrl}" width="459" height="96">`,
+            `<img alt src="${formulaUrl}" width="459" height="96" />`,
+            `<img src="${formulaUrl}" width="459" height="96" data-flag>`
+        ]
+        let idx = 0
+        const f = createFixture(quizHtml, href, (url) => {
+            if (url.includes("/notice/")) {
+                return Response.json({
+                    status: 200,
+                    data: {
+                        id: 14,
+                        content:
+                            "OK 0&lt;a &amp;&amp; b!=0 &amp;&amp; c&gt;1 | 0&lt;a 且 b=2 且 c&gt;1 | 0&lt;dt/2，t=1，y&gt;3 | 0&lt;base and height=2 and width&gt;0" +
+                            '<iframe sandbox title="demo"><a href="https://example.org/">fallback</a></iframe>' +
+                            '<iframe data-测试="yes" sandbox><a href="https://example.org/">fallback2</a></iframe>' +
+                            `<img alt src="${formulaUrl}" />` +
+                            '<script async type="text/javascript">console.log(1)</script>'
+                    }
+                })
+            }
+            return Response.json({
+                status: 200,
+                data: {
+                    choiceAns: [42],
+                    completionAns: { "synthetic question": { title: "synthetic question", stdAnswer: samples[idx] } }
+                }
+            })
+        })
+        t.after(() => f.close())
+        await waitUntil(() => f.document.querySelector(".gin-notice-close"))
+        assert.equal(
+            f.document.querySelector(
+                "#GinsMooc-notice iframe, #GinsMooc-notice script, #GinsMooc-notice img, #GinsMooc-notice a"
+            ),
+            null
+        )
+        const noticeText = f.document.getElementById("GinsMooc-notice").textContent
+        assert.equal(noticeText.includes("0<a && b!=0 && c>1"), true)
+        assert.equal(noticeText.includes("0<a 且 b=2 且 c>1"), true)
+        assert.equal(noticeText.includes("0<dt/2，t=1，y>3"), true)
+        assert.equal(noticeText.includes("0<base and height=2 and width>0"), true)
+        assert.equal(noticeText.includes("fallback"), false)
+        assert.equal(noticeText.includes("nosdn"), false)
+        assert.equal(noticeText.includes("console.log"), false)
+
+        const answerBtn = f.document.getElementById("GinsMooc-answer")
+        for (let i = 0; i < 6; i++) {
+            idx = i
+            f.click("GinsMooc-answer")
+            await waitUntil(() => !answerBtn.disabled)
+            const ans = f.document.querySelectorAll("[data-gin-result]")[1]
+            assert.equal(ans.querySelector("iframe, script, a"), null)
+            assert.equal(ans.textContent, "")
+        }
+
+        idx = 6
+        f.click("GinsMooc-answer")
+        await waitUntil(() => !answerBtn.disabled)
+        const ol = f.document.querySelectorAll("[data-gin-result]")[1].querySelector("ol")
+        assert.ok(ol)
+        assert.equal(ol.getAttribute("start"), "3")
+        assert.equal(ol.querySelector("li").textContent, "first")
+
+        for (let i = 7; i <= 9; i++) {
+            idx = i
+            f.click("GinsMooc-answer")
+            await waitUntil(() => !answerBtn.disabled)
+            const img = f.document.querySelectorAll("[data-gin-result]")[1].querySelector("img")
+            assert.ok(img)
+            assert.equal(img.getAttribute("src"), formulaUrl)
+            assert.equal(img.getAttribute("width"), "459")
+            assert.equal(img.getAttribute("height"), "96")
+            assert.equal(img.getAttribute("referrerpolicy"), "no-referrer")
+        }
     })
 }
 

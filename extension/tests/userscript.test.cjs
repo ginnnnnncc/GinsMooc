@@ -167,6 +167,10 @@ test("userscript/build: metadata header, match parity, strict security hygiene, 
     ]) {
         const extSource = readFileSync(file, "utf8")
         assert.equal(gmLeakRe.test(extSource), false, `GM token leaked in ${file}`)
+        assert.equal(extSource.includes("innerHTML"), false, file)
+        if (file.includes("/chromium/")) {
+            assert.equal(extSource, readFileSync(file.replace("/chromium/", "/firefox/"), "utf8"), file)
+        }
     }
 })
 
@@ -861,6 +865,7 @@ test("userscript/runtime: GM.* fallback without GM_addStyle injects style tag an
                 eventListeners.get(name).push(fn)
             }
         },
+        DOMParser: dom.DOMParser,
         MutationObserver: dom.MutationObserver,
         Event: dom.Event,
         URL,
@@ -924,8 +929,7 @@ test("userscript/runtime: GM.* fallback without GM_addStyle injects style tag an
         assert.match(styleEl.textContent, /#GinsMooc/)
 
         await waitUntil(() => document.getElementById("GinsMooc-status").textContent.includes("更新流提前断开"))
-        assert.equal(document.getElementById("GinsMooc-notice").textContent.includes("<b>notice</b>"), true)
-        assert.equal(document.querySelector("#GinsMooc b"), null)
+        assert.equal(document.querySelector("#GinsMooc-notice b").textContent, "notice")
         assert.equal(
             gmRequests.every((r) => r.anonymous === true && r.redirect === "error"),
             true

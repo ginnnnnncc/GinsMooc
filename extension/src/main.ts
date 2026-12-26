@@ -1,5 +1,6 @@
 import { useApiAccess } from "./plugins/apiAccess"
 import { getUrlParam } from "./plugins/tool"
+import { appendSafeHtml } from "./plugins/safeHtml"
 import {
     getQuizQuestionKeys,
     setQuizAnswer,
@@ -147,8 +148,13 @@ function initialize() {
                     return
                 }
                 notice.replaceChildren()
+                appendSafeHtml(notice, response.data.content, "notice")
+                if (!notice.textContent?.trim()) {
+                    notice.replaceChildren()
+                    displayedNoticeId = undefined
+                    return
+                }
                 displayedNoticeId = id
-                notice.append(document.createTextNode(response.data.content))
                 const close = document.createElement("button")
                 close.type = "button"
                 close.className = "gin-notice-close"

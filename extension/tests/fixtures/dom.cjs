@@ -52,6 +52,7 @@ function createBaseHarness(html, href, fetcher) {
         window,
         location,
         localStorage,
+        DOMParser: dom.DOMParser,
         MutationObserver: dom.MutationObserver,
         Event: dom.Event,
         URL,

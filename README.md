@@ -58,7 +58,7 @@ npm run pack:firefox
 
 在 Firefox 140 或更高版本打开 `about:debugging#/runtime/this-firefox`，选择“临时加载附加组件”，然后选择 `extension/artifacts/` 下的 XPI。临时扩展会在 Firefox 重启时卸载，永久安装需要 Mozilla 签名。
 
-使用 `npm run build:chromium` 可生成 `extension/dist/chromium/`。构建细节、数据传输说明和测试方式见 [扩展开发文档](extension/README.md)。
+使用 `npm run build:chromium` 可生成 `extension/dist/chromium/`；使用 `npm run build:userscript` 可生成单文件油猴脚本 `extension/dist/userscript/ginsmooc.user.js`（可在 Edge / Chrome 138+ 通过脚本管理器的「允许用户脚本」免开开发者模式运行，也可在桌面 Firefox 中永久安装）。构建细节、油猴兼容边界、数据传输说明和测试方式见 [扩展开发文档](extension/README.md)。
 
 ## Star History
 

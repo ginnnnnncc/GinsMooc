@@ -1,6 +1,7 @@
 export * from "../src/broker"
 export * from "../src/brokerProtocol"
 export * from "../src/brokerClient"
+export * from "../src/userscriptTransport"
 export * from "../src/plugins/tool"
 export * from "../src/plugins/mooc"
 export * from "../src/plugins/apiAccess"

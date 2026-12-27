@@ -1,6 +1,6 @@
 import type { ApiKeyType, ApiResponseType, ApiRequestType } from "../type/api"
 import { brokerRequest } from "../brokerClient"
-import { supportedPage } from "../brokerProtocol"
+import { normalizeId, standaloneExam, supportedPage } from "../brokerProtocol"
 
 async function apiAccess<T extends ApiKeyType>(
     api: T,
@@ -19,7 +19,8 @@ async function apiAccess<T extends ApiKeyType>(
         )) as ApiResponseType[T]
     }
     // Authenticated RPC remains in the page's origin. Never pass CSRF or cookies to the broker.
-    if (!supportedPage(location.href)) throw new Error("不支持的同站页面")
+    if (!supportedPage(location.href) || !standaloneExam(new URL(location.href).pathname))
+        throw new Error("不支持的同站页面")
     const requestHref = location.href
     const rpcParams = params as ApiRequestType["getNewExamInfo"]["params"]
     const rpcData = data as ApiRequestType["getNewExamInfo"]["data"]
@@ -27,8 +28,8 @@ async function apiAccess<T extends ApiKeyType>(
         !rpcParams.csrfKey ||
         rpcParams.csrfKey.length > 512 ||
         !rpcData ||
-        !/^\d{1,32}$/.test(String(rpcData.answerformId)) ||
-        !/^\d{1,32}$/.test(String(rpcData.examId))
+        !normalizeId(rpcData.answerformId) ||
+        !normalizeId(rpcData.examId)
     )
         throw new Error("考试标识或 CSRF 信息缺失")
     const url = new URL("https://www.icourse163.org/mm-tiku/web/j/mocExamBean.getPaper.rpc")
@@ -73,18 +74,28 @@ async function apiAccess<T extends ApiKeyType>(
             await reader.cancel().catch(() => {})
             reader.releaseLock()
         }
-        const info = JSON.parse(text) as ApiResponseType["getNewExamInfo"]
-        if (info.code !== 0 && info.code !== 200) throw new Error("同站考试接口返回失败")
-        if (
-            !info.result ||
-            !Number.isSafeInteger(info.result.tid) ||
-            !Array.isArray(info.result.questions) ||
-            !info.result.questions.every(
-                (q) => Array.isArray(q.optionDtos) && q.optionDtos.every((o) => Number.isSafeInteger(o.id))
+        const info = JSON.parse(text)
+        if (info?.code !== 0 && info?.code !== 200) throw new Error("同站考试接口返回失败")
+        const invalid = () => new Error("同站考试数据无效")
+        const tid = normalizeId(info.result?.tid)
+        if (!tid || !Array.isArray(info.result?.questions)) throw invalid()
+        const questions = info.result.questions.map((question: { optionDtos?: unknown; type?: string }) => {
+            if (!question || typeof question !== "object" || Array.isArray(question)) throw invalid()
+            const options = question.optionDtos ?? []
+            if (
+                !Array.isArray(options) ||
+                (!options.length && (question.type === "SINGLE_CHOICE" || question.type === "MULTIPLE_CHOICE"))
             )
-        )
-            throw new Error("同站考试数据无效")
-        return info as ApiResponseType[T]
+                throw invalid()
+            return {
+                optionDtos: options.map((option: { id?: unknown }) => {
+                    const id = normalizeId(option?.id)
+                    if (!id) throw invalid()
+                    return { id }
+                })
+            }
+        })
+        return { code: info.code, result: { tid, questions } } as ApiResponseType[T]
     } finally {
         clearTimeout(timer)
         signal?.removeEventListener("abort", abort)

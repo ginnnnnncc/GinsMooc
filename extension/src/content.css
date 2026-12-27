@@ -1,8 +1,25 @@
-#GinsMooc { background: #d9ecff; padding: 16px 20px; margin-bottom: 12px; color: #39433e; font-size: 14px; line-height: 1.6; }
-#GinsMooc.gin-newui { background: #fff; border-radius: 12px; margin-bottom: 20px; }
-#GinsMooc .gin-function { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-#GinsMooc .u-btn { padding: 6px 16px; border: 1px solid #d9e5e0; border-radius: 8px; background: #f2f7f5; color: #39433e; cursor: pointer; }
-#GinsMooc .u-btn:disabled { opacity: .6; cursor: default; }
-#GinsMooc [hidden] { display: none !important; }
-#GinsMooc-notice { white-space: pre-wrap; overflow-wrap: anywhere; }
-input.gin-answer:not(:checked) + label, .gin-answer-item { background-color: #d9ecff; white-space: pre-wrap; overflow-wrap: anywhere; }
+input.gin-answer:not(:checked) + label, label:has(input.gin-answer:not(:checked)), #GinsMooc, .gin-answer-item { background-color: #d9ecff; }
+.gin-answer-item { overflow-wrap: anywhere; }
+.gin-answer-item.gin-answer-plain { white-space: pre-wrap; }
+.gin-answer-item p { margin: 4px 0; }
+.gin-answer-item p:first-child { margin-top: 0; }
+.gin-answer-item p:last-child { margin-bottom: 0; }
+.gin-answer-item img { max-width: 100%; height: auto; vertical-align: middle; }
+.gin-answer-item pre, #GinsMooc-notice pre { white-space: pre-wrap; overflow-x: auto; }
+.gin-answer-item a, #GinsMooc-notice a { color: #1677ff; text-decoration: underline; }
+.learnPageContentLeft { background: rgb(240, 242, 245); }
+#GinsMooc { margin-bottom: 12px !important; }
+#GinsMooc .gin-function { display: flex; flex-wrap: wrap; align-items: center; row-gap: 8px; }
+#GinsMooc .gin-function .u-btn { margin-right: 16px; }
+#GinsMooc .u-btn:disabled { opacity: 0.6; cursor: default; }
+#GinsMooc .gin-state-tips { font-size: 14px; }
+#GinsMooc [hidden], #GinsMooc .f-dn { display: none !important; }
+#GinsMooc-spoc, #GinsMooc-notice { margin-bottom: 8px; font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+#GinsMooc-notice p { margin: 4px 0; }
+#GinsMooc-notice p:first-child { margin-top: 0; }
+#GinsMooc-notice p:last-of-type { display: inline; margin-bottom: 0; }
+#GinsMooc-spoc:empty, #GinsMooc-notice:empty, #GinsMooc-status:empty { display: none; }
+#GinsMooc .gin-notice-close { margin-left: 16px; padding: 0; border: none; background: transparent; color: #1677ff; font-size: inherit; line-height: inherit; cursor: pointer; text-decoration: underline; }
+#GinsMooc.gin-newui { background-color: #ffffff; border-radius: 12px; padding: 16px 20px; margin-bottom: 20px !important; color: #39433e; font-size: 14px; line-height: 1.6; }
+#GinsMooc.gin-newui .u-btn { margin-right: 16px; padding: 6px 16px; border: 1px solid #d9e5e0; border-radius: 8px; background-color: #f2f7f5; color: #39433e; font-size: 14px; line-height: 20px; cursor: pointer; }
+#GinsMooc.gin-newui .u-btn:hover:not(:disabled) { background-color: #e5f0eb; }

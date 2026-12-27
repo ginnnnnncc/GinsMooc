@@ -13,24 +13,11 @@ export function setBrokerTransport(transport?: BrokerTransport): void {
     customTransport = transport
 }
 
-let consentHref: string | undefined
-export function allowThirdParty(): void {
-    consentHref = location.href
-}
-export function revokeThirdParty(): void {
-    consentHref = undefined
-}
-export function hasThirdPartyConsent(): boolean {
-    if (consentHref !== location.href) consentHref = undefined
-    return consentHref !== undefined
-}
-
 export function brokerRequest(
     request: BrokerRequest,
     signal?: AbortSignal,
     onProgress?: (progress: Progress) => void
 ): Promise<unknown> {
-    if (!hasThirdPartyConsent()) return Promise.reject(new Error("请先同意本页第三方数据传输"))
     if (signal?.aborted) return Promise.reject(new Error("请求已取消"))
     if (customTransport) return customTransport(request, signal, onProgress)
     return new Promise((resolve, reject) => {
@@ -52,7 +39,7 @@ export function brokerRequest(
         }
         const abort = () => finish("请求已取消")
         const timer = setTimeout(
-            () => finish("请求超时，请重试"),
+            () => finish(request.operation === "refreshCourse" ? "课程更新总时限超时（120 秒）" : "请求超时，请重试"),
             (request.operation === "refreshCourse" ? STREAM_TIMEOUT_MS : REQUEST_TIMEOUT_MS) + 2000
         )
         signal?.addEventListener("abort", abort, { once: true })
@@ -68,7 +55,7 @@ export function brokerRequest(
         })
         port.onDisconnect.addListener(() => {
             const error = runtime.lastError?.message
-            finish(error || "后台连接已断开，请重试")
+            finish(error ? "后台连接已断开：" + error.slice(0, 200) : "后台连接已断开")
         })
         try {
             port.postMessage(request)

@@ -41,3 +41,43 @@ test("manifest/build: Firefox and Chromium fixed IIFE paths, minimal permission/
         )
     }
 })
+
+test("manifest/build: all three artifacts admit only exact standalone exam paths and their queries", () => {
+    const { supportedPage, validSender, PORT_NAME } = require("../.test-build/sources.cjs")
+    const origin = "https://www.icourse163.org"
+    const lists = ["chromium", "firefox"].map(
+        (target) => JSON.parse(readFileSync("dist/" + target + "/manifest.json", "utf8")).content_scripts[0].matches
+    )
+    const source = readFileSync("dist/userscript/ginsmooc.user.js", "utf8")
+    lists.push([...source.matchAll(/^\/\/ @match\s+(.+)$/gm)].map((m) => m[1].trim()))
+    function allowed(path, expected) {
+        const url = origin + path
+        for (const matches of lists) {
+            const withoutHash = url.split("#")[0]
+            assert.equal(
+                matches.some((pattern) =>
+                    pattern.endsWith("*") ? withoutHash.startsWith(pattern.slice(0, -1)) : pattern === withoutHash
+                ),
+                expected,
+                path
+            )
+        }
+        assert.equal(supportedPage(url), expected, path)
+        const sender = { url, id: "test", tab: { id: 1 }, frameId: 0 }
+        assert.equal(validSender({ name: PORT_NAME, sender }, "test"), expected, path)
+        assert.equal(validSender({ name: PORT_NAME, sender: { ...sender, frameId: 1 } }, "test"), false)
+    }
+    for (const base of ["/newExam", "/mooc/main/newExam"]) {
+        for (const suffix of ["", ".html", "?aid=12&eid=34#quiz", ".html#pane", ".html?aid=1"])
+            allowed(base + suffix, true)
+        for (const suffix of ["Agreement", ".htmlx", "/nested", ".php", "s"]) allowed(base + suffix, false)
+        for (const host of [
+            "http://www.icourse163.org",
+            origin + ":444",
+            origin + ".invalid",
+            "https://x@www.icourse163.org"
+        ])
+            assert.equal(supportedPage(host + base), false)
+    }
+    allowed("/mooc/main/other", false)
+})

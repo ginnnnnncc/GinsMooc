@@ -17,6 +17,344 @@ function service(url) {
 }
 
 function registerMainSuite(prefix, createFixture) {
+    const examUrl = "https://www.icourse163.org/mooc/main/newExam?aid=12&eid=34#paper"
+    const examHtml =
+        '<div id="app"><form><div class="ant-radio-group"><div data-option-id="43">first</div><div data-option-id="42">second</div></div></form></div>'
+    const status = (f) => f.document.getElementById("GinsMooc-status").textContent
+    const answer = async (f) => {
+        f.click("GinsMooc-answer")
+        await waitUntil(() => !f.document.getElementById("GinsMooc-answer").disabled, 3000)
+        return status(f)
+    }
+    test(
+        prefix +
+            ": standalone real path waits for a unique visible form and uses explicit option identity on a mixed paper",
+        async (t) => {
+            const f = createFixture('<div class="learnPageContentLeft"></div><div id="app"></div>', examUrl, (url) => {
+                if (url.includes("notice")) return Response.json({ status: 200, data: null })
+                if (url.includes(".rpc"))
+                    return Response.json({
+                        code: 200,
+                        result: {
+                            tid: "0099",
+                            questions: [{ optionDtos: null }, {}, { optionDtos: [{ id: "42" }, { id: 43 }] }]
+                        }
+                    })
+                return Response.json({
+                    status: 200,
+                    data: { choiceAns: ["0042"], completionAns: null, homeworkAns: null }
+                })
+            })
+            t.after(() => f.close())
+            assert.equal(f.document.getElementById("GinsMooc"), null)
+            f.document.cookie = "NTESSTUDYSI=invalid%; NTESSTUDYSI=synthetic"
+            const form = f.document.createElement("form")
+            f.document.querySelector("#app").append(form)
+            await waitUntil(() => f.document.getElementById("GinsMooc-answer"))
+            const pending = answer(f)
+            await waitUntil(() => f.requests.some((r) => r.url.endsWith("/test/99")))
+            form.innerHTML =
+                '<div class="ant-radio-group"><div><input value="43"></div><div><input value="42"></div></div>'
+            assert.equal(await pending, "答案获取完成")
+            assert.equal(form.querySelector(".gin-answer-item input").getAttribute("value"), "42")
+            assert.equal(f.document.querySelector("#GinsMooc-notice").textContent, "")
+            const post = f.requests.find((r) => r.url.endsWith("/test/99"))
+            assert.equal(new URLSearchParams(post.init.body).get("oidList"), "[42,43]")
+            assert.equal(post.init.credentials, "omit")
+            const rpc = f.requests.find((r) => r.url.includes(".rpc"))
+            assert.equal(new URL(rpc.url).searchParams.get("csrfKey"), "synthetic")
+            assert.equal(rpc.init.credentials, "same-origin")
+            assert.equal(rpc.init.redirect, "error")
+            assert.equal(JSON.stringify(post).includes("synthetic"), false)
+        }
+    )
+    test(
+        prefix +
+            ": standalone refuses malformed IDs, invalid mixed questions, no choices and conflicting cookies before query",
+        async (t) => {
+            let result
+            const f = createFixture(examHtml, examUrl.replace("newExam", "newExam.html"), (url) =>
+                url.includes("notice") ? service(url) : Response.json({ code: 0, result })
+            )
+            t.after(() => f.close())
+            f.document.cookie = "NTESSTUDYSI=a; NTESSTUDYSI=b"
+            assert.match(await answer(f), /登录状态异常/)
+            assert.equal(
+                f.requests.some((r) => r.url.includes(".rpc")),
+                false
+            )
+            f.document.cookie = "NTESSTUDYSI=a"
+            for (const bad of [0, -1, "000", "2.5", Number.MAX_SAFE_INTEGER + 1, "9".repeat(33)]) {
+                result = { tid: bad, questions: [{ optionDtos: [{ id: 42 }] }] }
+                assert.match(await answer(f), /数据无效/)
+                result = { tid: 1, questions: [{ optionDtos: [{ id: bad }] }] }
+                assert.match(await answer(f), /数据无效/)
+            }
+            for (const question of [{ optionDtos: "broken" }, { type: "SINGLE_CHOICE", optionDtos: null }, null]) {
+                result = { tid: 1, questions: [question] }
+                assert.match(await answer(f), /数据无效/)
+            }
+            result = { tid: 1, questions: [{ optionDtos: null }, { optionDtos: [] }, {}] }
+            assert.match(await answer(f), /没有可查询的选择题/)
+            assert.equal(
+                f.requests.some((r) => r.url.includes("/test/")),
+                false
+            )
+        }
+    )
+    test(
+        prefix + ": aligned AntD options ignore local IDs and values but reject conflicting server identities",
+        async (t) => {
+            const f = createFixture(
+                '<div id="app"><form><div class="ant-radio-group" hidden></div></form><div id="choices"></div></div>',
+                examUrl,
+                (url) => {
+                    if (url.includes("notice")) return service(url)
+                    if (url.includes(".rpc"))
+                        return Response.json({
+                            code: 0,
+                            result: { tid: 1, questions: [{ optionDtos: [{ id: 42 }, { id: 43 }] }] }
+                        })
+                    return Response.json({ status: 200, data: { choiceAns: [42] } })
+                }
+            )
+            t.after(() => f.close())
+            f.document.cookie = "NTESSTUDYSI=a"
+            const group = f.document.getElementById("choices")
+            for (const type of ["radio", "checkbox"]) {
+                group.className = "ant-" + type + "-group"
+                for (const values of [
+                    ["A", "B"],
+                    ["0", "1"],
+                    ["on", "on"],
+                    ["", ""],
+                    ["1", "2"]
+                ]) {
+                    group.innerHTML = values
+                        .map(
+                            (value, i) =>
+                                `<label id="${i + 1}"><input type="${type}" id="local-${i}" value="${value}"></label>`
+                        )
+                        .join("")
+                    assert.equal(await answer(f), "答案获取完成")
+                    assert.equal(group.querySelector(".gin-answer-item"), group.firstElementChild)
+                    assert.equal(group.querySelectorAll(".gin-answer-item").length, 1)
+                }
+            }
+            for (const first of [
+                '<label data-option-id="bad"><input value="42"></label>',
+                '<label data-option-id="42"><input data-oid="43"></label>',
+                '<label data-option-id="42"><input value="43"></label>',
+                '<label><input data-id="999"></label>'
+            ]) {
+                group.innerHTML = first + '<label><input value="B"></label>'
+                assert.match(await answer(f), /未匹配到答案/)
+                assert.equal(group.querySelector(".gin-answer-item"), null)
+            }
+            group.innerHTML = '<label><input value="A"></label><label><input value="B"></label>'
+            group.after(group.cloneNode(true))
+            assert.match(await answer(f), /未匹配到答案/)
+            assert.equal(f.document.querySelector(".gin-answer-item"), null)
+        }
+    )
+
+    test(prefix + ": no positional guessing across misaligned groups, partial and zero-hit results", async (t) => {
+        let ids = [42, 43]
+        const html =
+            '<div id="app"><form><div class="ant-radio-group"><div data-option-id="42">known</div></div><div class="ant-checkbox-group"><div>wrong</div><div>other</div></div></form></div>'
+        const f = createFixture(html, examUrl, (url) => {
+            if (url.includes("notice")) return service(url)
+            if (url.includes(".rpc"))
+                return Response.json({
+                    code: 0,
+                    result: {
+                        tid: 1,
+                        questions: [{ optionDtos: [{ id: 42 }, { id: 43 }] }, { optionDtos: [{ id: 44 }] }]
+                    }
+                })
+            return Response.json({ status: 200, data: { choiceAns: ids } })
+        })
+        t.after(() => f.close())
+        f.document.cookie = "NTESSTUDYSI=a"
+        assert.match(await answer(f), /部分答案.*1\/2/)
+        assert.equal(f.document.querySelectorAll(".gin-answer-item").length, 1)
+        assert.equal(f.document.querySelector(".gin-answer-item").textContent, "known")
+        ids = []
+        assert.match(await answer(f), /未匹配到答案/)
+        assert.equal(f.document.querySelector(".gin-answer-item").textContent, "known")
+    })
+    test(prefix + ": reject near-miss exam paths and subframes without requests", (t) => {
+        for (const path of ["/mooc/main/newExamFoo", "/newExam/test", "/mooc/main/newExam.htmlx"]) {
+            const f = createFixture(examHtml, "https://www.icourse163.org" + path, service)
+            t.after(() => f.close())
+            assert.equal(f.document.getElementById("GinsMooc"), null)
+            assert.equal(f.requests.length, 0)
+        }
+        const f = createFixture(examHtml, examUrl, service, { deferExecute: true })
+        t.after(() => f.close())
+        f.window.top = {}
+        f.execute()
+        assert.equal(f.document.getElementById("GinsMooc"), null)
+        assert.equal(f.requests.length, 0)
+    })
+    test(
+        prefix + ": agreement and examlist without paper ID offer no dead buttons, list with ID checks the paper",
+        async (t) => {
+            const base = "https://www.icourse163.org/learn/course?tid=2#/learn/"
+            const f = createFixture(
+                '<div class="learnPageContentLeft" hidden></div><div class="learn-assessment-shell"></div>',
+                base + "newExamAgreement?eid=5",
+                (url) =>
+                    url.includes("notice") ? service(url) : Response.json({ status: 200, data: { existing: true } })
+            )
+            t.after(() => f.close())
+            assert.equal(f.document.getElementById("GinsMooc").parentElement.className, "learn-assessment-shell")
+            assert.equal(f.document.getElementById("GinsMooc-answer").hidden, true)
+            f.navigate(base + "examlist")
+            assert.equal(f.document.getElementById("GinsMooc-check").hidden, true)
+            assert.equal(f.document.getElementById("GinsMooc-cancel").hidden, true, "no transient autoCheck")
+            assert.equal(f.document.getElementById("GinsMooc-check").disabled, false)
+            assert.equal(
+                f.requests.some((r) => !r.url.includes("/notice/")),
+                false
+            )
+            f.navigate(base + "examlist?src=a?b&id=42")
+            await waitUntil(() => status(f) === "已准备就绪")
+            assert.equal(f.document.getElementById("GinsMooc-check").hidden, false)
+            assert.deepEqual(
+                f.requests.filter((r) => r.url.includes("/test/")).map((r) => new URL(r.url).pathname),
+                ["/api/mooc/test/42"]
+            )
+        }
+    )
+    test(prefix + ": a manual action finishing on an ID-less examlist does not start autoCheck", async (t) => {
+        const f = createFixture(
+            '<div class="learnPageContentLeft"><form><div class="u-analysisQuestion analysisMode"><textarea></textarea></div></form></div>',
+            href,
+            service
+        )
+        t.after(() => f.close())
+        f.pushState("https://www.icourse163.org/learn/fixture?tid=2#/examlist")
+        f.click("GinsMooc-comment")
+        await Promise.resolve()
+        assert.equal(status(f), "已填写点评")
+        assert.equal(f.document.getElementById("GinsMooc-cancel").hidden, true)
+        assert.equal(f.document.getElementById("GinsMooc-check").hidden, true)
+    })
+
+    test(
+        prefix + ": normalized blank title, exact visible options and no empty replacement on zero hits",
+        async (t) => {
+            let data = {
+                choiceAns: ["42"],
+                homeworkAns: null,
+                completionAns: { "synthetic question": { title: null, stdAnswer: "answer" } }
+            }
+            const f = createFixture(
+                quizHtml.replace("<input", '<input id="op_x_4201234567890123"><input'),
+                href,
+                (url) => (url.includes("notice") ? service(url) : Response.json({ status: 200, data }))
+            )
+            t.after(() => f.close())
+            assert.equal(await answer(f), "答案获取完成")
+            assert.equal(f.document.querySelector(".gin-answer").id, "op_x_42abcdefghijklm")
+            assert.equal(f.document.querySelectorAll("[data-gin-result]").length, 1)
+            for (data of [
+                {},
+                { choiceAns: [88] },
+                { choiceAns: null, completionAns: null },
+                { completionAns: { "synthetic question": { title: "ignored", stdAnswer: "" } } }
+            ]) {
+                assert.match(await answer(f), /未匹配到答案/)
+                assert.equal(f.document.querySelector("[data-gin-result]").textContent, "answer")
+                assert.equal(f.document.querySelector(".gin-answer").id, "op_x_42abcdefghijklm")
+            }
+        }
+    )
+    test(prefix + ": examSubjective renders in the assessment shell without legacy wrappers", async (t) => {
+        const editor = '<div class="f-richEditorText j-richTxt f-fl"></div>'
+        const f = createFixture(
+            `${editor}<div class="learn-assessment-shell">${editor}</div>`,
+            href.replace("quiz", "examSubjective"),
+            (url) =>
+                url.includes("notice")
+                    ? service(url)
+                    : Response.json({ status: 200, data: { homeworkAns: [{ answer: "first" }] } })
+        )
+        t.after(() => f.close())
+        assert.equal(await answer(f), "答案获取完成")
+        assert.equal(f.document.querySelector(".learn-assessment-shell [data-gin-result]").textContent, "first")
+        assert.equal(f.document.querySelector(".j-richTxt").textContent, "")
+    })
+
+    test(
+        prefix + ": array homework entries preserve original indexes, empty responses leave visible results",
+        async (t) => {
+            let data = { choiceAns: null, homeworkAns: [null, { answer: "second" }] }
+            const host = '<div class="f-richEditorText j-richTxt f-fl"></div>'
+            const f = createFixture(
+                '<div class="learnPageContentLeft">' +
+                    host +
+                    '<div class="j-homework-paper">' +
+                    host +
+                    host +
+                    "</div></div>",
+                href.replace("quiz", "hw"),
+                (url) =>
+                    url.includes("notice")
+                        ? service(url)
+                        : Response.json({ status: 200, data: url.includes("isExisting") ? { existing: true } : data })
+            )
+            t.after(() => f.close())
+            await waitUntil(() => status(f) === "已准备就绪")
+            assert.equal(await answer(f), "答案获取完成")
+            data = {}
+            assert.match(await answer(f), /未匹配到答案/)
+            assert.equal(f.document.querySelectorAll(".f-richEditorText")[2].textContent, "second")
+        }
+    )
+    test(prefix + ": decimal notice ID persists dismissal and null notices are silent", async (t) => {
+        let id = "0008"
+        const f = createFixture(quizHtml, href, (url) =>
+            url.includes("notice")
+                ? Response.json({ status: 200, data: id === null ? null : { id, content: "hello" } })
+                : service(url)
+        )
+        t.after(() => f.close())
+        await waitUntil(() => f.document.querySelector(".gin-notice-close"))
+        f.document.querySelector(".gin-notice-close").onclick()
+        assert.equal(f.context.localStorage.getItem("Gins-ignore-notice").split(",").at(-1), "8")
+        for (id of [8, null]) {
+            f.dispatch("pagehide")
+            f.dispatch("pageshow", { persisted: true })
+            await new Promise((resolve) => setImmediate(resolve))
+            assert.equal(f.document.querySelector("#GinsMooc-notice").textContent, "")
+        }
+        assert.equal(await answer(f), "答案获取完成")
+    })
+    test(prefix + ": interrupted update requires a fresh existing check and never auto-restarts", async (t) => {
+        let checks = 0,
+            refreshes = 0
+        const f = createFixture(
+            '<div class="learnPageContentLeft"><div class="j-prepare prepare"></div></div>',
+            href,
+            (url) => {
+                if (url.includes("notice")) return service(url)
+                if (url.includes("/test/")) return Response.json({ status: 200, data: { existing: ++checks > 1 } })
+                refreshes++
+                return new Response('data: {"status":200,"finished":0,"total":1}\n\n', {
+                    headers: { "content-type": "text/event-stream" }
+                })
+            }
+        )
+        t.after(() => f.close())
+        await waitUntil(() => /未确认.*核对试卷状态/.test(status(f)))
+        assert.equal(checks, 1)
+        f.click("GinsMooc-check")
+        await waitUntil(() => status(f) === "已准备就绪")
+        assert.equal(checks, 2)
+        assert.equal(refreshes, 1)
+    })
     test(`${prefix}: direct-open legacy quiz exposes ready button, safe notice/answer and idempotent retry`, async (t) => {
         const f = createFixture(quizHtml, href, service)
         t.after(() => f.close())
@@ -223,9 +561,33 @@ function registerMainSuite(prefix, createFixture) {
         )
     })
 
+    test(prefix + ": shell-only multi-question reviews expose all four controls and preserve confirmation", (t) => {
+        const question =
+            '<div class="u-analysisQuestion analysisMode"><div class="s"><label><input style="display:none" type="radio"></label></div><textarea></textarea></div>'
+        const panel =
+            '<div class="u-homework-evaAction"><button class="j-submitbtn"></button><div class="xlinfo" hidden></div></div>'
+        const f = createFixture(
+            `<div class="learnPageContentLeft"><div class="m-learnbox">${question}${question}${panel}</div></div>`,
+            href.replace("quiz", "hw"),
+            service
+        )
+        t.after(() => f.close())
+        for (const action of ["score", "comment", "evaluate", "batch"])
+            assert.equal(f.document.getElementById("GinsMooc-" + action).hidden, false)
+        let confirmations = 0
+        f.window.confirm = () => {
+            confirmations++
+            return false
+        }
+        f.document.querySelector(".j-submitbtn").onclick = () => assert.fail("declined batch")
+        f.click("GinsMooc-batch")
+        assert.equal(confirmations, 1)
+        for (const field of f.document.querySelectorAll("textarea")) assert.equal(field.value, "")
+    })
+
     test(`${prefix}: batch mutual evaluation requires confirmation and sends no real/synthetic submission when declined`, (t) => {
         const f = createFixture(
-            '<div class="learnPageContentLeft"><div class="u-questionItem u-analysisQuestion analysisMode"><textarea></textarea></div><div class="u-homework-evaAction"><div class="bottombtnwrap"><button class="j-submitbtn"></button></div><div class="xlinfo" hidden></div></div></div>',
+            '<div class="learnPageContentLeft"><form><div class="u-questionItem u-analysisQuestion analysisMode"><div class="s"><label><input type="radio"></label></div><textarea></textarea></div><div class="u-homework-evaAction"><div class="bottombtnwrap"><button class="j-submitbtn"></button></div><div class="xlinfo" hidden></div></div></form></div>',
             href,
             service
         )
@@ -1000,9 +1362,9 @@ function registerMainSuite(prefix, createFixture) {
             idx = i
             f.click("GinsMooc-answer")
             await waitUntil(() => !answerBtn.disabled)
-            const ans = f.document.querySelectorAll("[data-gin-result]")[1]
-            assert.equal(ans.querySelector("iframe, script, a"), null)
-            assert.equal(ans.textContent, "")
+            assert.equal(f.document.querySelector(".m-FillBlank iframe, .m-FillBlank script, .m-FillBlank a"), null)
+            assert.equal(f.document.querySelector("[data-gin-result]"), null)
+            assert.match(f.document.getElementById("GinsMooc-status").textContent, /部分答案/)
         }
 
         idx = 6
@@ -1029,3 +1391,37 @@ function registerMainSuite(prefix, createFixture) {
 
 registerMainSuite("main", fixture)
 registerMainSuite("userscript/main", userscriptFixture)
+
+test("main: a background disconnect during refresh preserves the reason and offers a status recheck", async (t) => {
+    const f = fixture(
+        '<div class="learnPageContentLeft"><div class="j-prepare prepare"></div></div>',
+        href,
+        (url) => {
+            if (url.includes("notice")) return service(url)
+            if (url.includes("/test/")) return Response.json({ status: 200, data: { existing: false } })
+            return new Response(new ReadableStream({}), { headers: { "content-type": "text/event-stream" } })
+        },
+        { deferExecute: true }
+    )
+    t.after(() => f.close())
+    const runtime = f.context.chrome.runtime
+    const connect = runtime.connect.bind(runtime)
+    runtime.connect = (args) => {
+        const port = connect(args)
+        const post = port.postMessage
+        port.postMessage = (message) => {
+            post(message)
+            if (message.operation === "refreshCourse") {
+                runtime.lastError = { message: "worker stopped" }
+                port.disconnect()
+            }
+        }
+        return port
+    }
+    f.execute()
+    await waitUntil(() =>
+        /后台连接已断开.*worker stopped.*核对试卷状态/.test(f.document.getElementById("GinsMooc-status").textContent)
+    )
+    assert.equal(f.requests.filter((r) => r.url.includes("/refresh/")).length, 1)
+    assert.equal(f.document.getElementById("GinsMooc-check").disabled, false)
+})

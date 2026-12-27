@@ -1,4 +1,4 @@
-input.gin-answer:not(:checked) + label, #GinsMooc, .gin-answer-item { background-color: #d9ecff; }
+input.gin-answer:not(:checked) + label, label:has(input.gin-answer:not(:checked)), #GinsMooc, .gin-answer-item { background-color: #d9ecff; }
 .gin-answer-item { overflow-wrap: anywhere; }
 .gin-answer-item.gin-answer-plain { white-space: pre-wrap; }
 .gin-answer-item p { margin: 4px 0; }

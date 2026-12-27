@@ -39,7 +39,7 @@ export function brokerRequest(
         }
         const abort = () => finish("请求已取消")
         const timer = setTimeout(
-            () => finish("请求超时，请重试"),
+            () => finish(request.operation === "refreshCourse" ? "课程更新总时限超时（120 秒）" : "请求超时，请重试"),
             (request.operation === "refreshCourse" ? STREAM_TIMEOUT_MS : REQUEST_TIMEOUT_MS) + 2000
         )
         signal?.addEventListener("abort", abort, { once: true })
@@ -55,7 +55,7 @@ export function brokerRequest(
         })
         port.onDisconnect.addListener(() => {
             const error = runtime.lastError?.message
-            finish(error || "后台连接已断开，请重试")
+            finish(error ? "后台连接已断开：" + error.slice(0, 200) : "后台连接已断开")
         })
         try {
             port.postMessage(request)

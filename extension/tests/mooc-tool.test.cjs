@@ -4,6 +4,10 @@ const assert = require("node:assert/strict")
 const { parseHTML } = require("linkedom")
 const {
     autoEvaluate,
+    peerReviewFields,
+    getUrlParam,
+    getQuizQuestionKeys,
+    hasPeerReviewSubmission,
     batchEvaluate,
     setHomeworkAnswer,
     setQuizAnswer,
@@ -42,7 +46,7 @@ function syntheticDocument(t, html) {
 const evaluation =
     '<div class="u-questionItem u-analysisQuestion analysisMode"><div class="s"><div><input type="radio"></div></div><textarea></textarea></div>'
 const actions =
-    '<div class="u-homework-evaAction"><div class="bottombtnwrap"><button class="j-submitbtn"></button></div><div class="xlinfo" hidden><button class="j-gotonext"></button></div></div>'
+    '<div class="u-homework-evaAction"><div class="bottombtnwrap"><button class="j-submitbtn"></button></div><div class="xlinfo" hidden>提交成功<button class="j-gotonext"></button></div></div>'
 
 function installRadioActivation(document) {
     const radio = document.querySelector('input[type="radio"]')
@@ -62,7 +66,7 @@ test("mooc: synthetic one-click evaluation dispatches form events without submit
     assert.equal(inputEvents, 1)
 })
 test("mooc: synthetic batch click spy verifies explicit submission, bounded completion and no extra next", async (t) => {
-    const document = syntheticDocument(t, evaluation + actions)
+    const document = syntheticDocument(t, "<form>" + evaluation + actions + "</form>")
     installRadioActivation(document)
     t.mock.timers.enable({ apis: ["setTimeout"] })
     let submits = 0,
@@ -86,11 +90,12 @@ test("mooc: synthetic batch click spy verifies explicit submission, bounded comp
     )
 })
 test("mooc: batch waits for the next form and completes when no further review is available", async (t) => {
-    const document = syntheticDocument(t, `<main>${evaluation}${actions}</main>`)
-    const main = document.querySelector("main")
+    const document = syntheticDocument(t, `<form>${evaluation}${actions}</form>`)
+    const main = document.querySelector("form")
     const submissions = []
     const progress = []
     function bindReview(number) {
+        main.dataset.paperId = String(number)
         installRadioActivation(document)
         const comment = main.querySelector("textarea")
         const info = main.querySelector(".xlinfo")
@@ -125,7 +130,7 @@ test("mooc: batch waits for the next form and completes when no further review i
 })
 
 test("mooc: batch stops before submitting when the page changes during prefill", async (t) => {
-    const document = syntheticDocument(t, evaluation + actions)
+    const document = syntheticDocument(t, "<form>" + evaluation + actions + "</form>")
     installRadioActivation(document)
     t.mock.timers.enable({ apis: ["setTimeout"] })
     const submit = document.querySelector(".j-submitbtn")
@@ -137,7 +142,7 @@ test("mooc: batch stops before submitting when the page changes during prefill",
     await assert.rejects(pending, /切换/)
 })
 test("mooc: untrusted homework strips active payloads and renders MOOC formula images safely and idempotently", (t) => {
-    const document = syntheticDocument(t, '<div class="f-richEditorText j-richTxt f-fl"></div>')
+    const document = syntheticDocument(t, '<div class="u-questionItem f-richEditorText j-richTxt f-fl"></div>')
     const malicious =
         '<svg onload=evil()><a href="javascript:evil()">evil</a></svg>' +
         '<script>evil()</script><iframe src="https://evil.invalid"></iframe>' +
@@ -261,8 +266,11 @@ test("safeHtml: enforces image host allowlist, HTTPS upgrade, raster data URIs, 
 
     // Recursion depth and total node caps bound hostile inputs
     const deepHost = document.createElement("div")
-    deepHost.className = "f-richEditorText j-richTxt f-fl"
-    document.body.append(deepHost)
+    deepHost.className = "u-questionItem f-richEditorText j-richTxt f-fl"
+    const paper = document.createElement("div")
+    paper.className = "j-homework-paper"
+    paper.append(deepHost)
+    document.body.append(paper)
     setHomeworkAnswer({
         0: { answer: "<div>".repeat(60) + "too-deep" + "</div>".repeat(60) + "<span>a</span>".repeat(2500) }
     })
@@ -350,7 +358,7 @@ test("safeHtml: mixed fields preserve bare comparisons and parse each rich answe
     assert.equal(result.querySelector("sub").textContent, "2")
 })
 test("safeHtml: editor fields and explicit markup use HTML semantics, including entities and table cells", (t) => {
-    const document = syntheticDocument(t, '<div class="f-richEditorText j-richTxt f-fl"></div>')
+    const document = syntheticDocument(t, '<div class="u-questionItem f-richEditorText j-richTxt f-fl"></div>')
     const hwHost = document.querySelector(".f-richEditorText")
     for (const field of ["rich", "stdAnswer", "notice"]) {
         const result = document.createElement("div")
@@ -438,7 +446,7 @@ test("safeHtml: drops blocked subtrees and void controls in all three field mode
     }
 })
 test("safeHtml: handles boolean attributes in any position, multiple bare attributes and tab/newline separators", (t) => {
-    const document = syntheticDocument(t, '<div class="f-richEditorText j-richTxt f-fl"></div>')
+    const document = syntheticDocument(t, '<div class="u-questionItem f-richEditorText j-richTxt f-fl"></div>')
     const hwHost = document.querySelector(".f-richEditorText")
     const formulaUrl = "https://img-ph-mirror.nosdn.127.net/Cxptzw7EDhgtW7Behc5l5g==/6619315085909904726.png"
 
@@ -462,10 +470,12 @@ test("safeHtml: handles boolean attributes in any position, multiple bare attrib
         '<input type="text" value="x">',
         "<input disabled>"
     ]) {
-        setHomeworkAnswer({ 0: { answer: blocked } })
-        const res = hwHost.querySelector("[data-gin-result]")
-        assert.equal(res.querySelector("iframe, script, input, a"), null)
-        assert.equal(res.textContent, "")
+        const sanitized = document.createElement("div")
+        appendSafeHtml(sanitized, blocked, "rich")
+        assert.equal(sanitized.querySelector("iframe, script, input, a"), null)
+        assert.equal(sanitized.textContent, "")
+        assert.equal(setHomeworkAnswer({ 0: { answer: blocked } }).matched, 0)
+        assert.equal(hwHost.querySelector("[data-gin-result]"), null)
     }
 
     // Allowed elements keep permitted attributes regardless of boolean/empty attribute position
@@ -522,4 +532,390 @@ test("tool: bounded page wait and cancellation, no infinite polling", async (t) 
         waitFor(() => true, controller.signal),
         /取消/
     )
+})
+
+test("tool: preserve a second question mark, search precedence and unambiguous same-site cookie", (t) => {
+    syntheticDocument(t, "")
+    globalThis.location = new globalThis.URL("https://www.icourse163.org/learn/x?tid=2#/learn/quiz?src=a?b&id=42&tid=3")
+    assert.equal(getUrlParam("id"), "42")
+    assert.equal(getUrlParam("tid"), "2")
+    assert.equal(csrfFromCookie("NTESSTUDYSI=%; NTESSTUDYSI=abc; NTESSTUDYSI=abc"), "abc")
+    assert.throws(() => csrfFromCookie("NTESSTUDYSI=abc; NTESSTUDYSI=def"), /登录状态异常/)
+})
+
+test("mooc: collect and highlight identical exact visible IDs, retain results on zero hits", (t) => {
+    const document = syntheticDocument(
+        t,
+        '<input id="op_x_4201234567890123"><input id="op_x_421234567890123"><input id="op_x_42junk1234567890123"><div hidden><input id="op_x_431234567890123"></div>'
+    )
+    assert.deepEqual(getQuizQuestionKeys().oidList, [420, 42])
+    assert.deepEqual(setQuizAnswer([42, 43]), { matched: 1, total: 2 })
+    assert.equal(document.querySelector("input.gin-answer").id, "op_x_421234567890123")
+    assert.deepEqual(setQuizAnswer([]), { matched: 0, total: 0 })
+    assert.deepEqual(setQuizAnswer([7]), { matched: 0, total: 1 })
+    assert.equal(document.querySelectorAll(".gin-answer").length, 1)
+})
+
+test("mooc: a visible wrapping label exposes a CSS-hidden quiz input", (t) => {
+    const document = syntheticDocument(
+        t,
+        '<label><input id="op_x_421234567890123" style="display:none">A</label>' +
+            '<label hidden><input id="op_x_431234567890123" style="display:none">B</label>'
+    )
+    assert.deepEqual(getQuizQuestionKeys().oidList, [42])
+    assert.deepEqual(setQuizAnswer([42, 43]), { matched: 1, total: 2 })
+    assert.equal(document.querySelector("label input.gin-answer").id, "op_x_421234567890123")
+})
+
+test("mooc: homework prefers prompt editors and preserves the first editor fallback", (t) => {
+    const editor = '<div class="f-richEditorText j-richTxt f-fl"></div>'
+    const document = syntheticDocument(
+        t,
+        ["qaDescription", "j-title", "other"]
+            .map((name) => `<div class="u-questionItem">${editor}<div class="${name}">${editor}</div></div>`)
+            .join("")
+    )
+    assert.deepEqual(setHomeworkAnswer({ 0: { answer: "A" }, 1: { answer: "B" }, 2: { answer: "C" } }), {
+        matched: 3,
+        total: 3
+    })
+    assert.deepEqual(
+        [...document.querySelectorAll(".j-richTxt")].map((node) => node.textContent),
+        ["", "A", "", "B", "C", ""]
+    )
+})
+
+test("mooc: subjective homework without question wrappers stays within the visible shell", (t) => {
+    const editor = '<div class="f-richEditorText j-richTxt f-fl"></div>'
+    const document = syntheticDocument(
+        t,
+        `${editor}<div hidden class="learnPageContentLeft">${editor}</div><div class="learn-assessment-shell">${editor}</div>`
+    )
+    assert.deepEqual(setHomeworkAnswer({ 0: { answer: "A" }, 1: { answer: "B" } }), { matched: 1, total: 2 })
+    assert.equal(document.querySelector(".learn-assessment-shell [data-gin-result]").textContent, "A")
+    assert.equal(document.querySelectorAll("[data-gin-result]").length, 1)
+    document.querySelector(".learn-assessment-shell").remove()
+    assert.deepEqual(setHomeworkAnswer({ 0: { answer: "C" } }), { matched: 1, total: 1 })
+    assert.equal(document.querySelector("[data-gin-result]").textContent, "C")
+})
+
+test("mooc: homework uses only one visible paper and preserves normalized indexes", (t) => {
+    const host = '<div class="f-richEditorText j-richTxt f-fl"></div>'
+    const document = syntheticDocument(
+        t,
+        host +
+            '<div class="j-homework-paper" hidden>' +
+            host +
+            '</div><div class="j-homework-paper">' +
+            host +
+            host +
+            "</div>"
+    )
+    assert.deepEqual(setHomeworkAnswer({ 1: { answer: "ok" } }), { matched: 1, total: 1 })
+    assert.equal(document.querySelectorAll(".f-richEditorText")[3].textContent, "ok")
+    document.querySelector(".j-homework-paper").removeAttribute("hidden")
+    assert.equal(setHomeworkAnswer({ 0: { answer: "ambiguous" } }).matched, 0)
+    assert.equal(document.querySelectorAll("[data-gin-result]").length, 1)
+})
+
+const rubric =
+    '<div class="u-questionItem u-analysisQuestion analysisMode"><div class="s"><label><input name="score" type="radio"></label><label id="top"><input name="score" type="radio"></label></div><input type="radio" name="unrelated"><textarea></textarea></div>'
+test("mooc: hidden, disabled, incomplete or ambiguous reviews produce zero clicks or edits", async (t) => {
+    const document = syntheticDocument(t, "")
+    const wrap = (body) => '<form data-paper-id="1">' + body + "</form>"
+    for (const html of [
+        wrap(rubric.replace('id="top"', 'style="display:none"') + actions),
+        wrap(rubric.replace('id="top"', 'aria-disabled="true"') + actions),
+        wrap(rubric.replace('id="top"><input', 'id="top"><input hidden') + actions),
+        wrap(rubric.replace('id="top"><input', 'id="top"><input aria-hidden="true"') + actions),
+        wrap(rubric.replace('id="top"><input', 'id="top"><input class="f-dn"') + actions),
+        wrap(rubric.replace('id="top"><input', 'id="top"><input disabled') + actions),
+        wrap(rubric.replaceAll('type="radio"', 'type="text"') + actions),
+        wrap(rubric.replace('class="s"', 'class="other"') + actions),
+        wrap(rubric.replace("</textarea>", "</textarea><textarea>unrelated draft</textarea>") + actions),
+        wrap(rubric) + wrap(actions),
+        wrap('<div class="j-homework-paper">' + rubric + '</div><div class="j-homework-paper">' + actions + "</div>"),
+        wrap(rubric + actions.replace('class="j-submitbtn"', 'class="j-submitbtn" form="other"')),
+        wrap(rubric + actions + actions),
+        wrap(rubric + actions) + wrap(evaluation),
+        `<main><form>${rubric}</form>${actions}</main>`,
+        `<main>${rubric}<form>${actions}</form></main>`,
+        `<main><div class="j-homework-paper">${rubric}</div>${actions}</main>`,
+        `<main>${rubric}${evaluation.replace("<textarea", '<textarea form="other"')}${actions}</main>`,
+        `<main>${rubric}${actions.replace("<button", '<button form="other"')}</main>`,
+        `<main>${rubric}${actions.replace("</button>", '</button><button class="j-submitbtn"></button>')}</main>`,
+        `<main>${rubric}${actions.replace("提交成功", '<span class="xlinfo"></span>')}</main>`,
+        rubric + actions
+    ]) {
+        document.body.innerHTML = html
+        const drafts = () => [...document.querySelectorAll("textarea")].map((field) => field.value)
+        const before = drafts()
+        let clicks = 0
+        document.body.onclick = () => clicks++
+        assert.equal(hasPeerReviewSubmission(), false, html)
+        await assert.rejects(
+            batchEvaluate(1, () => assert.fail("no confirmations")),
+            /无法确认/
+        )
+        assert.equal(clicks, 0)
+        assert.deepEqual(drafts(), before)
+    }
+})
+
+async function advanceReview(t, milliseconds = 1001) {
+    t.mock.timers.tick(milliseconds)
+    await new Promise((resolve) => setImmediate(resolve))
+}
+
+test("mooc: two NEJ questions in shared shells, hidden radios and reused nodes complete two of five", async (t) => {
+    const question = (name) =>
+        evaluation
+            .replace('<div class="s">', '<p>学生甲的答案</p><div class="s">')
+            .replace(
+                '<div><input type="radio"></div>',
+                `<label><input type="radio" name="${name}" style="display:none"></label>`
+            )
+    const document = syntheticDocument(
+        t,
+        `<div class="learnPageContentLeft"><div class="m-learnbox">${question("a")}${question(
+            "b"
+        )}</div>${actions}</div>`
+    )
+    const info = document.querySelector(".xlinfo")
+    const next = info.querySelector(".j-gotonext")
+    const counts = [],
+        answers = []
+    const radios = [...document.querySelectorAll("input")]
+    const comments = [...document.querySelectorAll("textarea")]
+    for (const radio of radios)
+        radio.onclick = () => {
+            radio.checked = true
+        }
+    document.querySelector(".j-submitbtn").onclick = () => {
+        assert.ok(radios.every((radio) => radio.checked))
+        assert.ok(comments.every((field) => field.value === "666"))
+        answers.push(document.querySelector("p").textContent)
+        info.replaceChildren(answers.length === 1 ? "作业已提交，点击继续下一份" : "您已完成1份互评")
+        if (answers.length === 1) info.append(next)
+        info.removeAttribute("hidden")
+    }
+    next.onclick = () => {
+        info.setAttribute("hidden", "")
+        for (const field of comments) field.value = ""
+        for (const radio of radios) radio.checked = false
+        for (const answer of document.querySelectorAll("p")) answer.textContent = "学生乙的答案"
+    }
+    assert.equal(hasPeerReviewSubmission(), true)
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 })
+    const pending = batchEvaluate(5, (n, total) => counts.push([n, total]))
+    await advanceReview(t)
+    await advanceReview(t)
+    assert.equal(await pending, 2)
+    assert.deepEqual(answers, ["学生甲的答案", "学生乙的答案"])
+    assert.deepEqual(counts, [
+        [1, 5],
+        [2, 5]
+    ])
+})
+
+test("mooc: changed resources or question identities can distinguish replacement papers, repeats never resubmit", async (t) => {
+    const document = syntheticDocument(t, '<main id="learn-main-content"></main>')
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 })
+    for (const question of [
+        (key) => evaluation.replace('<div class="s">', `<img src="/answer/${key}"><div class="s">`),
+        (key) => evaluation.replace('<div class="s">', `<a href="/file/${key}">附件</a><div class="s">`),
+        (key) => evaluation.replace("<input", `<input name="score-${key}"`),
+        (key) => evaluation.replace("<div", `<div id="question-${key}"`)
+    ]) {
+        const submitted = [],
+            counts = []
+        const mount = (key) => {
+            document.querySelector("main").innerHTML = question(key) + actions.replace("提交成功", "")
+            installRadioActivation(document)
+            document.querySelector(".j-submitbtn").onclick = () => {
+                submitted.push(key)
+                document.querySelector(".xlinfo").removeAttribute("hidden")
+            }
+            document.querySelector(".j-gotonext").onclick = () => mount(key === "A" ? "B" : "A")
+        }
+        mount("A")
+        const rejected = assert.rejects(
+            batchEvaluate(5, (n) => counts.push(n)),
+            /无法确认已切换/
+        )
+        await advanceReview(t)
+        await advanceReview(t)
+        await advanceReview(t, 5001)
+        await rejected
+        assert.deepEqual(submitted, ["A", "B"])
+        assert.deepEqual(counts, [1, 2])
+        assert.equal(document.querySelector("textarea").value, "")
+    }
+})
+
+test("mooc: same-node resets, duplicate content and missing or reused explicit IDs never trigger a second fill", async (t) => {
+    const document = syntheticDocument(t, "")
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 })
+    const question = evaluation.replace('<div class="s">', '<p>同一  答案</p><div hidden>old</div><div class="s">')
+    for (const mode of ["reset", "replace", "emptied", "duplicate", "missing", "wrong key", "hidden ID", "outer ID"]) {
+        document.body.innerHTML = `<div class="learn-assessment-shell">${question}${actions}</div>`
+        const shell = document.body.firstElementChild
+        if (["duplicate", "missing", "wrong key"].includes(mode)) shell.dataset.paperId = "A"
+        if (mode === "emptied") document.querySelector("input").name = "same-group"
+        if (mode === "outer ID") {
+            shell.dataset.paperId = "A"
+            shell.innerHTML = `<form>${question}${actions}</form>`
+        }
+        if (mode === "hidden ID")
+            shell.insertAdjacentHTML("afterbegin", '<input type="hidden" name="paperId" value="A">')
+        installRadioActivation(document)
+        let submissions = 0,
+            advances = 0
+        document.querySelector(".j-submitbtn").onclick = () => {
+            submissions++
+            document.querySelector(".xlinfo").removeAttribute("hidden")
+        }
+        document.querySelector(".j-gotonext").onclick = () => {
+            advances++
+            if (mode === "replace") shell.innerHTML = question + actions
+            document.querySelector(".xlinfo").setAttribute("hidden", "")
+            document.querySelector("textarea").value = ""
+            document.querySelector(".s").prepend("reset")
+            document.querySelector("div[hidden]").textContent = "changed"
+            document.querySelector("p").textContent = ["reset", "replace"].includes(mode) ? " 同一 答案 " : "不同答案"
+            if (mode === "emptied") document.querySelector("p").textContent = ""
+            if (mode === "missing" || mode === "wrong key") shell.removeAttribute("data-paper-id")
+            if (mode === "wrong key") shell.dataset.submissionId = "B"
+        }
+        const rejected = assert.rejects(
+            batchEvaluate(2, () => {}),
+            /无法确认已切换/
+        )
+        await advanceReview(t)
+        await advanceReview(t, 5001)
+        await rejected
+        assert.equal(submissions, 1, mode)
+        assert.equal(advances, 1, mode)
+        assert.equal(document.querySelector("textarea").value, "", mode)
+    }
+})
+
+test("mooc: scoring never selects external radios, and a reset of the same paper cannot cause a second submit", async (t) => {
+    const document = syntheticDocument(t, '<form data-paper-id="A">' + rubric + actions + "</form>")
+    const clicks = [],
+        counts = []
+    for (const input of document.querySelectorAll("input"))
+        input.onclick = () => {
+            clicks.push(input.parentElement.id)
+            input.checked = true
+        }
+    const info = document.querySelector(".xlinfo")
+    document.querySelector(".j-submitbtn").onclick = () => {
+        clicks.push("submit")
+        info.removeAttribute("hidden")
+    }
+    document.querySelector(".j-gotonext").onclick = () => {
+        clicks.push("next")
+        info.setAttribute("hidden", "")
+        document.querySelector("textarea").value = ""
+    }
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 })
+    const rejected = assert.rejects(
+        batchEvaluate(2, (count) => counts.push(count)),
+        /无法确认已切换/
+    )
+    t.mock.timers.tick(1001)
+    await new Promise((resolve) => setImmediate(resolve))
+    t.mock.timers.tick(5001)
+    await rejected
+    assert.deepEqual(clicks, ["top", "submit", "next"])
+    assert.deepEqual(counts, [1])
+})
+
+test("mooc: validation prompts override a success marker and usable next button", async (t) => {
+    const document = syntheticDocument(t, "")
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    for (const prompt of ["请先填写评语", "请给本题打分", "未评分", "评语不能为空", "提交失败"]) {
+        document.body.innerHTML = `<div class="m-learnbox">${evaluation}${actions}</div>`
+        installRadioActivation(document)
+        const info = document.querySelector(".xlinfo")
+        info.dataset.status = "success"
+        info.prepend(prompt)
+        document.querySelector(".j-submitbtn").onclick = () => info.removeAttribute("hidden")
+        document.querySelector(".j-gotonext").onclick = () => assert.fail("must not advance")
+        const rejected = assert.rejects(
+            batchEvaluate(2, () => assert.fail("must not count")),
+            /提交失败/
+        )
+        t.mock.timers.tick(1001)
+        await rejected
+    }
+})
+
+test("mooc: visible failure never counts or advances even alongside success text", async (t) => {
+    const document = syntheticDocument(t, '<form data-paper-id="A">' + evaluation + actions + "</form>")
+    installRadioActivation(document)
+    const info = document.querySelector(".xlinfo")
+    document.querySelector(".j-submitbtn").onclick = () => {
+        info.prepend("提交失败，请重试")
+        info.removeAttribute("hidden")
+    }
+    document.querySelector(".j-gotonext").onclick = () => assert.fail("must not advance")
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const rejected = assert.rejects(
+        batchEvaluate(2, () => assert.fail("must not count")),
+        /提交失败/
+    )
+    t.mock.timers.tick(1001)
+    await rejected
+})
+test("mooc: standalone partial controls stay manual, cancellation stops prefilled submission", async (t) => {
+    const document = syntheticDocument(t, "<form>" + evaluation + actions + "</form>")
+    installRadioActivation(document)
+    document.querySelector(".j-submitbtn").onclick = () => assert.fail("cancelled")
+    const controller = new AbortController()
+    const operation = batchEvaluate(1, () => {}, controller.signal)
+    controller.abort()
+    await assert.rejects(operation, /取消/)
+    document.querySelector(".s").remove()
+    assert.equal(peerReviewFields().comments.length, 1)
+    assert.equal(peerReviewFields().scores.length, 0)
+    assert.equal(hasPeerReviewSubmission(), false)
+})
+
+test("mooc: an unidentifiable next paper and a changed form stop before the wrong click", async (t) => {
+    const document = syntheticDocument(t, "<form>" + evaluation + actions + "</form>")
+    installRadioActivation(document)
+    const clicks = []
+    document.querySelector(".j-submitbtn").onclick = () => {
+        clicks.push("submit")
+        document.querySelector(".xlinfo").removeAttribute("hidden")
+    }
+    document.querySelector(".j-gotonext").onclick = () => assert.fail("unknown paper")
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const rejected = assert.rejects(
+        batchEvaluate(2, (count) => clicks.push(count)),
+        /下一份/
+    )
+    t.mock.timers.tick(1001)
+    await rejected
+    assert.deepEqual(clicks, ["submit", 1])
+    document.querySelector(".xlinfo").setAttribute("hidden", "")
+    const second = assert.rejects(
+        batchEvaluate(1, () => assert.fail("changed form")),
+        /变化/
+    )
+    document.querySelector("form").dataset.paperId = "changed"
+    t.mock.timers.tick(1001)
+    await second
+    assert.deepEqual(clicks, ["submit", 1])
+})
+
+test("mooc: missing homework editors do not shift an answer into the next question", (t) => {
+    const document = syntheticDocument(
+        t,
+        '<div class="j-homework-paper"><div class="u-questionItem"></div><div class="u-questionItem"><div class="f-richEditorText j-richTxt f-fl"></div></div></div>'
+    )
+    assert.deepEqual(setHomeworkAnswer({ 0: { answer: "first" }, 1: { answer: "second" } }), { matched: 1, total: 2 })
+    assert.equal(document.querySelector("[data-gin-result]").textContent, "second")
 })

@@ -1972,3 +1972,49 @@ test("userscript/runtime: propagates redirect or size failures immediately after
     await flush()
     assert.deepEqual(unhandled, [], "expected zero unhandledRejection events")
 })
+
+test("userscript/gmFetch: DONE and loadend catch up only unread verified text and respect terminal errors", async (t) => {
+    const previous = globalThis.location
+    globalThis.location = { href: "https://www.icourse163.org/mooc/main/newExam?aid=1&eid=2" }
+    t.after(() => {
+        globalThis.location = previous
+    })
+    const head = { readyState: 2, status: 200, responseHeaders: "Content-Type: text/event-stream\r\n" }
+    const prefix = 'data: {"total":2,"finished":1,"msg":null}\r\n\r\n'
+    const text = prefix + 'event: ping\rdata: pong\r\rdata: {"status":200}\r\r'
+    for (const mode of ["done", "loadend", "both", "loadendOnly", "redirect", "limit", "error", "badStatus"]) {
+        const progress = []
+        const fetcher = createGmFetcher((d) => {
+            const done = { ...head, readyState: 4, responseText: text, finalUrl: d.url }
+            if (mode !== "loadendOnly") {
+                d.onreadystatechange(head)
+                d.onprogress({ ...head, readyState: 3, responseText: prefix })
+                if (mode !== "loadend") d.onreadystatechange(done)
+            }
+            if (mode === "error") d.onerror({ error: "failed" })
+            else if (mode === "redirect") d.onloadend({ ...done, finalUrl: "https://evil.invalid/" })
+            else if (mode === "limit") d.onloadend({ ...done, loaded: MAX_RESPONSE_BYTES + 1 })
+            else if (mode === "badStatus") d.onloadend({ ...done, status: 503 })
+            else d.onloadend(mode === "done" ? undefined : done)
+            return { abort() {} }
+        })
+        const job = createUserscriptTransport(fetcher)(
+            { operation: "refreshCourse", params: { tid: 1 } },
+            undefined,
+            (p) => progress.push(p.finished)
+        )
+        if (mode === "error") await assert.rejects(job, /网络请求失败/)
+        else if (mode === "limit") await assert.rejects(job, /响应过大/)
+        else if (mode === "redirect") await assert.rejects(job, /重定向/)
+        else if (mode === "badStatus") await assert.rejects(job, /503/)
+        else {
+            await job
+            assert.deepEqual(progress, [1], mode)
+        }
+    }
+    globalThis.location = { href: "https://www.icourse163.org/mooc/main/newExamExtra" }
+    await assert.rejects(
+        createUserscriptTransport(() => assert.fail("unexpected network"))({ operation: "getAnnouncement" }),
+        /不支持/
+    )
+})

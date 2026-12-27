@@ -1,3 +1,4 @@
+import type { ApiResponseType, Identifier } from "./type/api"
 import { version } from "../package.json"
 export const VERSION = version
 export const PORT_NAME = "ginsmooc-api-v1"
@@ -22,6 +23,7 @@ export interface Progress {
 export type BrokerMessage =
     | { type: "result"; value: unknown }
     | { type: "progress"; value: Progress }
+    | { type: "heartbeat" }
     | { type: "done" }
     | { type: "error"; error: string }
 
@@ -29,9 +31,15 @@ const record = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === "object" && !Array.isArray(value)
 const keys = (value: Record<string, unknown>, allowed: string[]) =>
     Object.keys(value).every((key) => allowed.includes(key))
-const id = (value: unknown): value is string | number =>
-    (typeof value === "string" && /^\d{1,32}$/.test(value)) ||
-    (typeof value === "number" && Number.isSafeInteger(value) && value > 0)
+// Preserve large decimal IDs exactly. Use the historic numeric wire format when safe.
+export function normalizeId(value: unknown): Identifier | undefined {
+    if (typeof value === "number") return Number.isSafeInteger(value) && value > 0 ? value : undefined
+    if (typeof value !== "string" || !/^\d{1,32}$/.test(value)) return
+    const decimal = value.replace(/^0+/, "")
+    if (!decimal) return
+    return Number.isSafeInteger(Number(decimal)) ? Number(decimal) : decimal
+}
+const id = (value: unknown): value is Identifier => normalizeId(value) !== undefined
 
 // Fixed operations only: no caller-controlled URL, headers, cookies or CSRF fields.
 export function requestPlan(input: unknown): { url: string; init: RequestInit; stream: boolean } {
@@ -57,18 +65,18 @@ export function requestPlan(input: unknown): { url: string; init: RequestInit; s
                 data.oidList !== undefined &&
                 (!Array.isArray(data.oidList) || data.oidList.length > 5000 || !data.oidList.every(id))
             )
-                throw new Error("无效选项列表")
+                throw new Error("选项标识无效或超过 5000 项")
             if (
                 data.titleList !== undefined &&
                 (!Array.isArray(data.titleList) ||
                     data.titleList.length > 200 ||
                     !data.titleList.every((title) => typeof title === "string" && title.length <= 4000))
             )
-                throw new Error("无效题目列表")
+                throw new Error("题目列表无效或超限（最多 200 题，每题 4000 字符）")
             path = `/api/mooc/test/${encodeURIComponent(params.tid)}`
             method = "POST"
             for (const [key, value] of Object.entries(data)) body.set(key, JSON.stringify(value))
-            if (body.toString().length > 256 * 1024) throw new Error("题目数据过大")
+            if (body.toString().length > 256 * 1024) throw new Error("题目数据过大（编码后最多 256 KiB）")
             break
         case "getAnnouncement":
             if (!keys(params, []) || !keys(data, [])) throw new Error("无效公告参数")
@@ -107,7 +115,57 @@ export function requestPlan(input: unknown): { url: string; init: RequestInit; s
     }
 }
 
-export function validateResponse(operation: Operation, value: unknown): void {
+function normalizeAnswers(data: unknown): ApiResponseType["selectQustion"]["data"] {
+    const invalid = () => new Error("无效答案数据")
+    if (!record(data)) throw invalid()
+    const answers: ApiResponseType["selectQustion"]["data"] = {}
+    if (data.choiceAns != null) {
+        if (!Array.isArray(data.choiceAns)) throw invalid()
+        const ids = new Set<Identifier>()
+        for (const raw of data.choiceAns) {
+            if (raw == null || raw === "") continue
+            const option = normalizeId(raw)
+            if (option === undefined) throw invalid()
+            ids.add(option)
+        }
+        answers.choiceAns = [...ids]
+    }
+    if (data.completionAns != null) {
+        if (!record(data.completionAns)) throw invalid()
+        const entries: [string, { title?: string; stdAnswer: string }][] = []
+        for (const [key, item] of Object.entries(data.completionAns)) {
+            if (item == null || item === "") continue
+            if (
+                !record(item) ||
+                (item.title != null && typeof item.title !== "string") ||
+                (item.stdAnswer != null && typeof item.stdAnswer !== "string")
+            )
+                throw invalid()
+            if (typeof item.stdAnswer !== "string" || !item.stdAnswer.trim()) continue
+            entries.push([
+                key,
+                {
+                    stdAnswer: item.stdAnswer,
+                    ...(typeof item.title === "string" && item.title.trim() ? { title: item.title } : {})
+                }
+            ])
+        }
+        answers.completionAns = Object.fromEntries(entries)
+    }
+    if (data.homeworkAns != null) {
+        if (!record(data.homeworkAns) && !Array.isArray(data.homeworkAns)) throw invalid()
+        const entries: [string, { answer: string }][] = []
+        for (const [key, item] of Object.entries(data.homeworkAns)) {
+            if (item == null || item === "") continue
+            if (!record(item) || (item.answer != null && typeof item.answer !== "string")) throw invalid()
+            if (typeof item.answer === "string" && item.answer.trim()) entries.push([key, { answer: item.answer }])
+        }
+        answers.homeworkAns = Object.fromEntries(entries)
+    }
+    return answers
+}
+
+export function validateResponse(operation: Operation, value: unknown) {
     if (!record(value) || typeof value.status !== "number" || value.status !== 200 || !("data" in value)) {
         throw new Error(
             record(value) && typeof value.msg === "string" ? value.msg.slice(0, 500) : "服务返回无效或失败的数据"
@@ -118,57 +176,55 @@ export function validateResponse(operation: Operation, value: unknown): void {
         case "checkTestExist":
             if (!record(data) || typeof data.existing !== "boolean") throw new Error("无效课程状态")
             break
-        case "getNotice":
-            if (!record(data) || !Number.isSafeInteger(data.id) || typeof data.content !== "string")
-                throw new Error("无效公告")
-            break
+        case "getNotice": {
+            if (data === null) break
+            if (!record(data) || typeof data.content !== "string") throw new Error("无效公告")
+            const noticeId = normalizeId(data.id)
+            if (noticeId === undefined) throw new Error("无效公告")
+            return { ...value, data: { id: noticeId, content: data.content } }
+        }
         case "getAnnouncement":
             if (typeof data !== "string") throw new Error("无效公告")
             break
         case "selectQustion":
-            if (
-                !record(data) ||
-                (data.choiceAns !== undefined && (!Array.isArray(data.choiceAns) || !data.choiceAns.every(id))) ||
-                (data.completionAns !== undefined &&
-                    (!record(data.completionAns) ||
-                        !Object.values(data.completionAns).every(
-                            (q) =>
-                                record(q) &&
-                                typeof q.title === "string" &&
-                                (typeof q.stdAnswer === "string" || q.stdAnswer === null)
-                        ))) ||
-                (data.homeworkAns !== undefined &&
-                    (!record(data.homeworkAns) ||
-                        !Object.values(data.homeworkAns).every(
-                            (q) => record(q) && (typeof q.answer === "string" || q.answer === null)
-                        )))
-            )
-                throw new Error("无效答案数据")
-            break
+            return { ...value, data: normalizeAnswers(data) }
     }
+    return value
 }
 
-export function parseProgress(text: string): Progress {
+function progressCount(value: unknown) {
+    if (typeof value === "number") return Number.isSafeInteger(value) && value >= 0 ? value : undefined
+    if (typeof value !== "string" || !/^\d{1,16}$/.test(value)) return
+    const count = Number(value)
+    return Number.isSafeInteger(count) && String(count) === value ? count : undefined
+}
+
+export function parseProgress(text: string): Progress | "done" {
     const value: unknown = JSON.parse(text)
+    if (!record(value)) throw new Error("无效更新进度")
+    if (typeof value.status === "number" && value.status >= 400)
+        throw new Error((typeof value.msg === "string" && value.msg.slice(0, 500).trim()) || "课程更新失败")
+    if (value.msg != null && (typeof value.msg !== "string" || value.msg.length > 1000)) throw new Error("无效更新进度")
+    if (value.status === 200 && value.total == null && value.finished == null) return "done"
+    const total = progressCount(value.total)
+    const finished = progressCount(value.finished)
     if (
-        !record(value) ||
-        typeof value.total !== "number" ||
-        typeof value.finished !== "number" ||
-        !Number.isSafeInteger(value.total) ||
-        !Number.isSafeInteger(value.finished) ||
-        value.total < 0 ||
-        value.finished < 0 ||
-        value.finished > value.total ||
-        (value.status !== undefined && typeof value.status !== "number") ||
-        (value.msg !== undefined && (typeof value.msg !== "string" || value.msg.length > 1000))
+        total === undefined ||
+        finished === undefined ||
+        finished > total ||
+        (value.status != null && typeof value.status !== "number")
     )
         throw new Error("无效更新进度")
     return {
-        total: value.total,
-        finished: value.finished,
+        total,
+        finished,
         ...(typeof value.status === "number" ? { status: value.status } : {}),
         ...(typeof value.msg === "string" ? { msg: value.msg } : {})
     }
+}
+
+export function standaloneExam(pathname: string): boolean {
+    return /^\/(?:mooc\/main\/)?newExam(?:\.html)?$/.test(pathname)
 }
 
 export function supportedPage(url: string): boolean {
@@ -178,7 +234,9 @@ export function supportedPage(url: string): boolean {
             parsed.protocol === "https:" &&
             parsed.hostname === "www.icourse163.org" &&
             parsed.port === "" &&
-            /^\/(?:learn|mooc\/learn|spoc|newExam)(?:\/|\.|$)/.test(parsed.pathname)
+            !parsed.username &&
+            !parsed.password &&
+            (/^\/(?:learn|mooc\/learn|spoc)(?:\/|\.|$)/.test(parsed.pathname) || standaloneExam(parsed.pathname))
         )
     } catch {
         return false

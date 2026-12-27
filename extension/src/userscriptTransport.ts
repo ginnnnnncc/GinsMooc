@@ -699,6 +699,15 @@ export function createGmFetcher(gmXhr: GmXmlHttpRequestFn = defaultGmXhr(), opti
                     captureNativeStream(res)
                     const parsedHeaders = checkStreamLimits(res)
                     if (parsedHeaders === false) return false
+                    if (
+                        resolved &&
+                        isFinal &&
+                        res.status !== undefined &&
+                        (!isValidHttpStatus(res.status) || res.status >= 300)
+                    ) {
+                        fail("请求失败 HTTP " + String(res.status))
+                        return false
+                    }
                     if (resolved) {
                         if (nativeStream) startPumpIfNeeded()
                         return true
@@ -752,6 +761,17 @@ export function createGmFetcher(gmXhr: GmXmlHttpRequestFn = defaultGmXhr(), opti
                             /* Ignore enqueue after cancel. */
                         }
                     }
+                }
+
+                // Some managers deliver the last accumulated text only on DONE or loadend.
+                // Check each callback's transport evidence before accepting a new suffix.
+                const catchUpText = (res: GmResponse) => {
+                    if (nativeStream || pumpingNative || res.status === 0) return
+                    if (res.status !== undefined && (!isValidHttpStatus(res.status) || res.status >= 300)) {
+                        fail("请求失败 HTTP " + String(res.status))
+                        return
+                    }
+                    if (resolved || isHeaderReady(res, false)) pushTextDelta(res, false)
                 }
 
                 const handleLoad = (res: GmResponse) => {
@@ -832,6 +852,7 @@ export function createGmFetcher(gmXhr: GmXmlHttpRequestFn = defaultGmXhr(), opti
                                 captureNativeStream(res)
                                 if (checkStreamLimits(res) === false) return
                                 if (resolved && nativeStream) startPumpIfNeeded()
+                                else if (res.readyState === 4) catchUpText(res)
                             }
                         } catch (error) {
                             fail(error instanceof Error ? error.message : "响应状态处理失败")
@@ -850,14 +871,20 @@ export function createGmFetcher(gmXhr: GmXmlHttpRequestFn = defaultGmXhr(), opti
                             if (closed) return
                             markResponseActivity(res)
                             if (res && checkStreamLimits(res) === false) return
+                            if (res?.status === 0 && !nativeStream) {
+                                fail("网络请求失败")
+                                return
+                            }
+                            if (res) catchUpText(res)
+                            if (closed) return
                             if (!resolved) {
                                 fail("网络请求失败")
                                 return
                             }
                             if (pumpingNative) markNativeEnded()
                             else closeCleanly()
-                        } catch {
-                            /* Ignore close errors. */
+                        } catch (error) {
+                            fail(error instanceof Error ? error.message : "响应结束处理失败")
                         }
                     },
                     onerror: (error) => {
@@ -868,7 +895,7 @@ export function createGmFetcher(gmXhr: GmXmlHttpRequestFn = defaultGmXhr(), opti
                         }
                     },
                     onabort: () => fail("请求已取消或超时"),
-                    ontimeout: () => fail("请求超时，请重试")
+                    ontimeout: () => fail("课程更新总时限超时（120 秒）")
                 }
 
                 try {
@@ -994,7 +1021,7 @@ export function createUserscriptTransport(
             const onAbort = () => finish(new Error("请求已取消"))
             signal?.addEventListener("abort", onAbort, { once: true })
             timer = setTimeout(
-                () => finish(new Error("请求超时，请重试")),
+                () => finish(new Error(plan.stream ? "课程更新总时限超时（120 秒）" : "请求超时，请重试")),
                 plan.stream ? STREAM_TIMEOUT_MS : REQUEST_TIMEOUT_MS
             )
 

@@ -3,6 +3,8 @@ import { getUrlParam } from "./plugins/tool"
 import { appendSafeHtml } from "./plugins/safeHtml"
 import {
     getQuizQuestionKeys,
+    isShown,
+    type MatchResult,
     setQuizAnswer,
     setHomeworkAnswer,
     peerReviewFields,
@@ -12,15 +14,20 @@ import {
     hasPeerReviewSubmission,
     batchEvaluate
 } from "./plugins/mooc"
-import { newExamHandle } from "./newExam"
+import { newExamHandle, examForm } from "./newExam"
 import { brokerRequest } from "./brokerClient"
-import { VERSION, supportedPage } from "./brokerProtocol"
+import { VERSION, supportedPage, standaloneExam } from "./brokerProtocol"
 
 const SPOC_WARNING =
     "当前课程为 SPOC 课程，可能无法获取答案。SPOC 课程可能会有关联的对外课程，你可以尝试搜索并加入，题目大概率是一样的"
 
 function initialize() {
-    if (!supportedPage(location.href) || document.getElementById("GinsMooc")) return
+    if (
+        (window.top && window.top !== window.self) ||
+        !supportedPage(location.href) ||
+        document.getElementById("GinsMooc")
+    )
+        return
     const api = useApiAccess()
     const wrapper = document.createElement("div")
     wrapper.id = "GinsMooc"
@@ -66,12 +73,11 @@ function initialize() {
     let scheduled: ReturnType<typeof setTimeout> | undefined
 
     const readPrepState = () => {
-        const prepare = document.querySelector(".j-prepare.prepare")
+        const prepare = [...document.querySelectorAll<HTMLElement>(".j-prepare.prepare, .j-homework-paper")].some(
+            isShown
+        )
         const isExamlist = location.hash.includes("examlist")
-        const isPrepared =
-            (!!prepare && !prepare.classList.contains("f-dn")) ||
-            !!document.querySelector(".j-homework-paper") ||
-            isExamlist
+        const isPrepared = prepare || isExamlist
         return { prepared: isPrepared, examlist: isExamlist }
     }
     const stateKeyFor = (href: string, isPrepared: boolean, isExamlist: boolean) =>
@@ -123,6 +129,7 @@ function initialize() {
                     const live = readPrepState()
                     if (
                         (live.prepared || live.examlist) &&
+                        getUrlParam("id") &&
                         stateKeyFor(location.href, live.prepared, live.examlist) !== stateKey
                     ) {
                         sync(true)
@@ -141,6 +148,11 @@ function initialize() {
         void api("getNotice", { version: `v${VERSION}` }, undefined, controller.signal)
             .then((response) => {
                 if (controller.signal.aborted || !supportedPage(location.href)) return
+                if (!response.data) {
+                    notice.replaceChildren()
+                    displayedNoticeId = undefined
+                    return
+                }
                 const id = String(response.data.id)
                 if (isNoticeDismissed(id) || !response.data.content) {
                     notice.replaceChildren()
@@ -197,12 +209,20 @@ function initialize() {
             return
         }
         if (!courseId) throw new Error("缺少课程标识，无法更新")
-        await brokerRequest({ operation: "refreshCourse", params: { tid: courseId } }, signal, (progress) => {
-            if (!signal.aborted)
-                status.textContent = `正在更新课程...${
-                    progress.total ? Math.round((progress.finished / progress.total) * 100) : 0
-                }%`
-        })
+        try {
+            await brokerRequest({ operation: "refreshCourse", params: { tid: courseId } }, signal, (progress) => {
+                if (!signal.aborted)
+                    status.textContent = `正在更新课程...${
+                        progress.total ? Math.floor((progress.finished / progress.total) * 100) : 0
+                    }%`
+            })
+        } catch (error) {
+            if (signal.aborted) return
+            const message = error instanceof Error ? error.message : "更新中断"
+            if (/断开|超时|中断|网络请求失败|Failed to fetch|NetworkError/i.test(message))
+                throw new Error(message + "。更新结果未确认，请稍后点击检查/更新课程，先核对试卷状态")
+            throw error
+        }
         if (!signal.aborted) status.textContent = "课程更新完成"
     }
     const syncBeforeAction = () => {
@@ -222,7 +242,8 @@ function initialize() {
         stateKey = currentStateKey()
         void run(async (signal) => {
             status.textContent = "正在获取答案，请稍后..."
-            if (kind === "newExam") await newExamHandle(signal)
+            let result: MatchResult
+            if (kind === "newExam") result = await newExamHandle(signal)
             else {
                 const testId = getUrlParam("id")
                 if (!testId) throw new Error("缺少测验标识")
@@ -233,10 +254,17 @@ function initialize() {
                     signal
                 )
                 if (signal.aborted) return
-                if (kind === "quiz") setQuizAnswer(response.data.choiceAns, response.data.completionAns)
-                else if (kind === "homework") setHomeworkAnswer(response.data.homeworkAns)
+                result =
+                    kind === "quiz"
+                        ? setQuizAnswer(response.data.choiceAns, response.data.completionAns)
+                        : setHomeworkAnswer(response.data.homeworkAns)
             }
-            if (!signal.aborted) status.textContent = "答案获取完成"
+            if (!signal.aborted)
+                status.textContent = !result.matched
+                    ? "未匹配到答案，请检查题目是否已加载"
+                    : result.matched < result.total
+                    ? "仅匹配到部分答案（" + result.matched + "/" + result.total + "）"
+                    : "答案获取完成"
         }, "manual")
     })
     const checkButton = button("GinsMooc-check", "检查/更新课程", () => {
@@ -308,12 +336,12 @@ function initialize() {
         const busyManual = !!active && activeKind !== "autoCheck"
         answerButton.hidden = !kind || (kind === "quiz" && prepared)
         answerButton.disabled = busyManual
-        checkButton.hidden = !prepared && !examlist
+        checkButton.hidden = (!prepared && !examlist) || !getUrlParam("id")
         checkButton.disabled = !!active
         scoreButton.hidden = !review.scores.length
         commentButton.hidden = !review.comments.length
         evaluateButton.hidden = !review.scores.length || !review.comments.length
-        batchButton.hidden = !review.anchor || !hasPeerReviewSubmission()
+        batchButton.hidden = !review.anchor || !hasPeerReviewSubmission(review)
         scoreButton.disabled = commentButton.disabled = evaluateButton.disabled = batchButton.disabled = busyManual
         cancelButton.hidden = !active
     }
@@ -350,7 +378,7 @@ function initialize() {
             return
         }
         spocTips.textContent = location.href.includes("/spoc") ? SPOC_WARNING : ""
-        kind = location.href.includes("newExam")
+        kind = standaloneExam(new URL(location.href).pathname)
             ? "newExam"
             : /quiz|examObject/.test(location.hash)
             ? "quiz"
@@ -360,17 +388,20 @@ function initialize() {
         const nextPrep = readPrepState()
         examlist = nextPrep.examlist
         prepared = nextPrep.prepared
-        const legacy = document.querySelector(".learnPageContentLeft")
+        const visible = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)].find(isShown)
+        const legacy = visible(".learnPageContentLeft")
         const review = peerReviewFields()
         const container =
-            legacy ||
-            document.querySelector(".learn-assessment-shell") ||
-            document.querySelector("main#learn-main-content") ||
-            (kind === "newExam" ? document.querySelector("#app form")?.parentElement : null) ||
-            review.anchor?.closest("form") ||
-            review.anchor?.parentElement
+            kind === "newExam"
+                ? examForm()?.parentElement
+                : legacy ||
+                  visible(".learn-assessment-shell") ||
+                  visible("main#learn-main-content") ||
+                  review.anchor?.closest("form") ||
+                  review.anchor?.parentElement
+        if (!container && wrapper.isConnected) wrapper.remove()
         if (container && wrapper.parentElement !== container) {
-            wrapper.className = legacy ? "m-learnbox" : "gin-newui"
+            wrapper.className = container === legacy ? "m-learnbox" : "gin-newui"
             container.prepend(wrapper)
         }
         updateUi(review)
@@ -381,7 +412,7 @@ function initialize() {
                 if (active && activeCheckKey === nextKey) {
                     stateKey = nextKey
                 } else if (autoStart) {
-                    if (!prepared && !examlist) {
+                    if ((!prepared && !examlist) || !getUrlParam("id")) {
                         stateKey = nextKey
                     } else if (!active) {
                         stateKey = nextKey

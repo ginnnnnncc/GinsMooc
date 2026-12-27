@@ -19,7 +19,12 @@ export function manifestFor(target) {
                     "https://www.icourse163.org/learn/*",
                     "https://www.icourse163.org/mooc/learn/*",
                     "https://www.icourse163.org/spoc/*",
-                    "https://www.icourse163.org/newExam*"
+                    ...["/newExam", "/mooc/main/newExam"].flatMap((path) =>
+                        ["", ".html"].flatMap((extension) => {
+                            const url = "https://www.icourse163.org" + path + extension
+                            return [url, url + "?*"]
+                        })
+                    )
                 ],
                 js: ["content-scripts/main.js"],
                 css: ["content-scripts/main.css"],
